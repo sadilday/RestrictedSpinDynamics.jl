@@ -8,9 +8,6 @@ _real_halfwidth(ev) = max(1.0, maximum(x -> abs(real(x)), ev))   # real half-wid
 """
     numerical_abscissa(A; matrix_free=false, tol=1e-8, maxiter=200, rng=Random.default_rng()) -> Float64
 
-!!! warning "Experimental"
-    Non-normal stability diagnostic; the API may change.
-
 The numerical abscissa `omega(A) = lambda_max((A + A†)/2)`, the largest eigenvalue of the Hermitian part
 (`A†` is the conjugate transpose, written `A'` in the code, throughout these docstrings).
 It is the initial slope of `||e^{tA}||`, so `omega < 0` CERTIFIES that `||e^{tA}||_2` decays monotonically -
@@ -45,9 +42,6 @@ end
 """
     resolvent_norm(A, z; backend=DirectBackend(), cache=ResolventCache(),
                    matrix_free=false, tol=1e-8, maxiter=200, rng=Random.default_rng()) -> Float64
-
-!!! warning "Experimental"
-    Non-normal stability diagnostic; the API may change.
 
 The resolvent norm `||(zI - A)^{-1}||_2 = 1/sigma_min(zI - A)` at a complex point `z`, the height of the
 pseudospectral landscape. `matrix_free=false` (default) takes the smallest singular value of `zI - A`
@@ -102,9 +96,6 @@ end
 """
     kreiss_constant(A; nx=32, ny=64, x_range=nothing, y_range=nothing) -> Float64
 
-!!! warning "Experimental"
-    Non-normal stability diagnostic; a grid-scan LOWER-BOUND estimate, and the API may change.
-
 The (continuous-time) Kreiss constant `K(A) = sup_{Re z > 0} Re(z)·||(zI - A)^{-1}||_2`, estimated by a
 grid scan of the right half-plane (reusing [`resolvent_norm`](@ref)). By the Kreiss matrix theorem it
 brackets the worst-case transient amplification, `K(A) <= sup_{t>=0} ||e^{tA}||_2 <= e·n·K(A)` (`n` the
@@ -140,9 +131,6 @@ end
 """
     kreiss_bracket(A; nx=32, ny=64, x_range=nothing, y_range=nothing) -> (; lower, upper)
 
-!!! warning "Experimental"
-    Non-normal stability diagnostic; the lower end is a grid-scan estimate, and the API may change.
-
 The two-sided Kreiss-matrix-theorem bracket on the worst-case transient amplification
 `sup_{t>=0} ||e^{tA}||_2`: `lower = K(A)` (the [`kreiss_constant`](@ref), itself a grid-scan lower-bound
 estimate) and `upper = e·n·K(A)` the rigorous theorem ceiling (`n` the dimension). The directly measured
@@ -166,10 +154,6 @@ end
 
 """
     pseudospectral_abscissa(A, eps; nx=64, ny=64, x_range=nothing, y_range=nothing) -> Float64
-
-!!! warning "Experimental"
-    Non-normal stability diagnostic; a grid-scan estimate (can miss maxima between grid lines), and the
-    API may change.
 
 The pseudospectral abscissa `alpha_eps(A) = max{Re z : ||(zI - A)^{-1}||_2 >= 1/eps}`: the rightmost
 reach of the `eps`-pseudospectrum, estimated by scanning a grid and returning the largest `Re z` whose
@@ -209,10 +193,6 @@ end
 """
     transient_bound(A, ts; matrix_free=false, tol=1e-8, maxiter=100, m=30, rng=Random.default_rng())
       -> (; peak, t_peak, curve)
-
-!!! warning "Experimental"
-    Non-normal transient-growth analysis; dense by default (a small-system tool), matrix-free path
-    opt-in. The API may change.
 
 The transient-growth envelope `curve[k] = ||e^{ts[k]·A}||_2` of an operator `A`, with `peak = max_k`
 and `t_peak` its time. For a non-normal `A` this exceeds `1` even when every eigenvalue has negative
@@ -281,10 +261,6 @@ end
 """
     optimal_growth(A, t; matrix_free=false, tol=1e-8, maxiter=100, m=30, rng=Random.default_rng())
       -> (; sigma, input, output)
-
-!!! warning "Experimental"
-    Non-normal transient-growth analysis; dense by default (a small-system tool), matrix-free path
-    opt-in. The API may change.
 
 The optimal transient-growth triple of `A` at time `t`: `sigma = ||e^{tA}||_2` and the leading singular
 vectors of `e^{tA}`: `input`, the unit initial condition amplified maximally (right singular vector,

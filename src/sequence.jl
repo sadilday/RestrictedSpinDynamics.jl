@@ -136,12 +136,13 @@ sequence(N::Int, Hdrift::TensorDict{B}, elements...; radix, ω1 = nothing) where
     propagate_sequence(basis, segments, c0; jumps, observables,
                        samples_per_segment=20, backend=:cpu,
                        precision=:double, krylov_m=30, device=nothing,
-                       drift_check=false)
+                       drift_check=false, save_trajectory=false)
 
 Propagate `c0` through a list of `Segment`s. The Lindblad `jumps` (vector of (PauliDict, rate)) act in
 every segment; observables are sampled `samples_per_segment` times per segment; backend/precision/device
 forward to [`propagate`](@ref). Returns `(; ts, traces, boundaries, drift, trajectory, final_state)`, with
-`boundaries` the per-segment split points and `final_state` the last coefficient vector.
+`boundaries` the per-segment split points and `final_state` the last coefficient vector. `trajectory` is
+`nothing` unless `save_trajectory = true`, since the full per-sample history is O(dim x total samples).
 
 # Examples
 ```jldoctest
@@ -174,10 +175,13 @@ function _propagate_sequence(basis::RestrictedBasis, segments, c0;
                             samples_per_segment = 20,
                             backend = :cpu, precision = :double,
                             krylov_m = 30, device = nothing,
-                            drift_check = false)
+                            drift_check = false, save_trajectory = false)
+    observables = _obs_pairs(observables)
     ts_all = Float64[]
     traces = Dict(name => ComplexF64[] for (name, _) in observables)
-    trajectory = Vector{ComplexF64}[]
+    # per-segment runs still save their own trajectory (the segment-boundary state carry needs it), but the
+    # O(dim x total samples) global trajectory is only retained on request
+    trajectory = save_trajectory ? Vector{ComplexF64}[] : nothing
     boundaries = Float64[0.0]
     tstart = 0.0
     c = Vector{ComplexF64}(c0)
@@ -207,7 +211,7 @@ function _propagate_sequence(basis::RestrictedBasis, segments, c0;
         for (name, _) in observables
             append!(traces[name], r.traces[name])
         end
-        append!(trajectory, r.trajectory)          # full per-sample trajectory, aligned with ts_all
+        save_trajectory && append!(trajectory, r.trajectory)   # full per-sample trajectory, aligned with ts_all
         maxdrift = max(maxdrift, r.drift)
         c = r.trajectory[end]                      # carry final state into the next segment
         tstart += seg.duration
@@ -238,8 +242,8 @@ gain_value(g, t, ctx) = g(t)
 """
     Selective(f)
 
-A state-dependent (selective) drive gain: its value is read from the LIVE state each substep, not
-pre-sampled onto the grid. `f(t, ctx)` returns the (real) gain, with `ctx` a `FeedbackContext` exposing the
+A state-dependent (selective) drive gain: its value is read from the live state each substep. `f(t, ctx)`
+returns the (real) gain, with `ctx` a `FeedbackContext` exposing the
 current coefficients via [`observe`](@ref)`(ctx, op)`. Wrapping a drive's envelope in a `Selective` routes
 [`propagate_modulation`](@ref) to the nonlinear closed-loop stepper (the RASER self-drive `u = f(⟨M⟩(t))`;
 see the docs recipe).
@@ -281,7 +285,9 @@ end
 
 A modulated-term element for [`modulation`](@ref). `generator` is a coherent `PauliDict` (e.g.
 [`drive_field`](@ref), [`zeeman`](@ref)) OR a dissipative channel (a `Vector{(PauliDict, rate)}` from
-[`dissipator`](@ref), or a single `(PauliDict, rate)` tuple). `envelope` is the gain `u(t)` shaping its
+[`dissipator`](@ref), or a single `(PauliDict, rate)` tuple) OR a precomputed superoperator (a square matrix on
+the coefficient vector of the basis it will be propagated in, e.g. [`reset_super`](@ref); used as given, skipped by
+the sector preflight, and not accepted by reachability flooding). `envelope` is the gain `u(t)` shaping its
 strength, any callable `t -> Real` (e.g. [`linear_ramp`](@ref) or `t -> ω1(t)`). See `Drive` for
 the amplitude (not flip-angle) convention.
 
@@ -295,7 +301,8 @@ julia> length(drive((spin_pm(2, 1, -1), 0.5), t -> 1.0).generator)    # one-jump
 ```
 """
 function drive(generator, envelope; label = "")
-    g = generator isa AbstractDict ? generator :                     # coherent PauliDict / TensorDict
+    g = generator isa AbstractMatrix ? generator :                   # precomputed superoperator (e.g. reset_super)
+        generator isa AbstractDict ? generator :                     # coherent PauliDict / TensorDict
         generator isa Tuple ? [(generator[1], float(generator[2]))] : # single (L, rate) jump
         [(L, float(r)) for (L, r) in generator]                      # a jump list (Pauli or tensor)
     return Drive(g, envelope, label)
@@ -349,6 +356,11 @@ modulation(N::Int, Hdrift::AbstractDict, drives::Drive...; jumps = Tuple{PauliDi
 # check_sector=false: sector safety is the verb's preflight job (mirrors commutator_super / field_ramp).
 function _lower_drive(basis::RestrictedBasis, d::Drive)
     g = d.generator
+    if g isa AbstractMatrix                                          # precomputed superoperator: used as given
+        size(g) == (length(basis), length(basis)) || throw(ArgumentError(
+            "drive \"$(d.label)\": superoperator is $(size(g)), basis has $(length(basis)) elements"))
+        return SparseMatrixCSC{ComplexF64,Int}(g)
+    end
     g isa AbstractDict && return _coherent_super(basis, g)
     return _dissip_super(basis, g)
 end
@@ -358,12 +370,41 @@ _dissip_super(basis::RestrictedBasis{<:AbstractIndex,PauliLabel}, g) =
     build_liouvillian(basis, PauliDict(); jumps = g, check_sector = false)
 _dissip_super(basis::RestrictedBasis{<:AbstractIndex,SpinTensorLabel{B}}, g) where {B} =
     build_liouvillian(basis, TensorDict{B}(); jumps = g)
+# spin-boson (mixed CV-DV, moment picture) differentiable-control support -> v0.9.3: the generator is the
+# normal-ordered moment EOM (spinboson_moment_generator), NOT the spin Lindblad superoperator - but same
+# affine structure, so a coherent drive term lowers to its i[G,·] block and a jump list to its dissipative
+# block, exactly like above. (A boson-only (-> v0.9.2) analog over boson_moment_generator is not yet wired.)
+_coherent_super(basis::RestrictedBasis{<:AbstractIndex,SpinBosonLabel}, g::AbstractDict{SpinBosonLabel,ComplexF64}) =
+    spinboson_moment_generator(basis, g)
+_dissip_super(basis::RestrictedBasis{<:AbstractIndex,SpinBosonLabel}, g) =
+    spinboson_moment_generator(basis, SpinBosonDict(); jumps = g)
+# boson-only (pure CV) differentiable-control support -> v0.9.2: same moment-picture lowering over the
+# bosonic moment generator (boson_moment_generator), the CV twin of the spin-boson methods above.
+_coherent_super(basis::RestrictedBasis{<:AbstractIndex,BosonLabel}, g::AbstractDict{BosonLabel,ComplexF64}) =
+    boson_moment_generator(basis, g)
+_dissip_super(basis::RestrictedBasis{<:AbstractIndex,BosonLabel}, g) =
+    boson_moment_generator(basis, BosonDict(); jumps = g)
 
 # empty H / jump list matching the basis representation (for the modulation sector-check preflight).
 _empty_h(::RestrictedBasis{<:AbstractIndex,PauliLabel}) = PauliDict()
 _empty_h(::RestrictedBasis{<:AbstractIndex,SpinTensorLabel{B}}) where {B} = TensorDict{B}()
+_empty_h(::RestrictedBasis{<:AbstractIndex,SpinBosonLabel}) = SpinBosonDict()
+_empty_h(::RestrictedBasis{<:AbstractIndex,BosonLabel}) = BosonDict()
 _empty_jumps_basis(::RestrictedBasis{<:AbstractIndex,PauliLabel}) = Tuple{PauliDict,Float64}[]
 _empty_jumps_basis(::RestrictedBasis{<:AbstractIndex,SpinTensorLabel{B}}) where {B} = Tuple{TensorDict{B},Float64}[]
+_empty_jumps_basis(::RestrictedBasis{<:AbstractIndex,SpinBosonLabel}) = Tuple{SpinBosonDict,Float64}[]
+_empty_jumps_basis(::RestrictedBasis{<:AbstractIndex,BosonLabel}) = Tuple{BosonDict,Float64}[]
+
+# drift 𝓛_0 assembly, dispatched by basis representation: spin bases use the Lindblad superoperator
+# (build_liouvillian); the spin-boson basis (-> v0.9.3) uses the moment generator. Keeps _feedback_pieces /
+# propagate representation-agnostic so the GRAPE adjoint and forward stepper run on either. (check_sector is a
+# spin concept - the moment picture truncates by grade closure, so the spin-boson method ignores it.)
+_drift_super(basis::RestrictedBasis, H; jumps, check_sector = false) =
+    build_liouvillian(basis, H; jumps = jumps, check_sector = check_sector)
+_drift_super(basis::RestrictedBasis{<:AbstractIndex,SpinBosonLabel}, H; jumps, check_sector = false) =
+    spinboson_moment_generator(basis, H; jumps = jumps)
+_drift_super(basis::RestrictedBasis{<:AbstractIndex,BosonLabel}, H; jumps, check_sector = false) =
+    boson_moment_generator(basis, H; jumps = jumps)                       # pure-CV drift (-> v0.9.2)
 
 # sample a gain onto the grid. propagate_timedep holds each interval at its LEFT value, so :left is exact
 # for piecewise-constant gains (preserves the parity gate); :midpoint / :average recover 2nd order for smooth ones.
@@ -384,7 +425,8 @@ end
 
 """
     propagate_modulation(basis, mod, c0, ts; observables, sampling=:left, sector_check=true,
-                         dt=nothing, save_trajectory=false, drift_check=false, drift_tol=1e-8, krylov_m=30)
+                         order=:auto, dt=nothing, save_trajectory=false, drift_check=false,
+                         drift_tol=1e-8, krylov_m=30, slow=nothing, slow_dt=nothing)
 
 Propagate `c0` through a shaped [`modulation`](@ref) `mod`, sampling `observables` on `ts`. Caches one
 unit-strength superoperator per drive, samples each envelope onto `ts`, and delegates to
@@ -392,9 +434,19 @@ unit-strength superoperator per drive, samples each envelope onto `ts`, and dele
 `:midpoint`, or `:average`).
 
 `sector_check` (default `true`) preflights every drive with [`check_sector_closure`](@ref) and raises a
-labelled error if a drive breaks the basis symmetry (otherwise projected away); pass `false` to skip the
-check. If any envelope is a [`Selective`](@ref) gain, the run routes to the nonlinear closed-loop stepper
-(`order` `:euler` or `:heun`; `sampling` ignored). Returns the [`propagate_timedep`](@ref) NamedTuple.
+labelled error if a drive breaks the basis symmetry (otherwise projected away); pass `false` to skip it. If
+any envelope is a [`Selective`](@ref) gain, the run routes to the nonlinear closed-loop stepper (`sampling`
+ignored), whose `order` defaults to `:auto`. With an explicit `dt`, `:auto` picks `:rk4`: matrix-free
+classical Runge-Kutta reading the gain on each stage state, with no sparse assembly or Krylov. It is the
+fastest and most accurate per step but conditionally stable, so `dt` must resolve the generator spectral
+radius; a too-coarse `dt` throws. Without `dt` it picks `:euler`: zero-order-hold Krylov `expv`, exact for a
+constant gain at any step. Pass `order = :euler`, `:heun` (predictor-corrector), or `:rk4` to override.
+
+With `:rk4`, `slow` (a jump list or basis superoperator) is a slow generator split off the fast one by
+multirate Strang splitting: applied as half-steps exp(slow_dt/2 · L_slow) around each `slow_dt` macro step
+instead of in every RK4 stage. Use it for weak, expensive terms (a cross-correlated dipolar network at rates
+<< 1/slow_dt), which then cost one matvec per macro step; the splitting error is O(slow_dt² ‖[L_fast, L_slow]‖).
+Returns the [`propagate_timedep`](@ref) NamedTuple.
 
 # Examples
 ```jldoctest
@@ -414,11 +466,13 @@ propagate_modulation(basis::RestrictedBasis, mod::Modulation, c0, ts; kwargs...)
 
 # shaped time-dependent-drive engine behind `propagate(basis, mod::Modulation, c0, ts)` / `propagate_modulation`
 function propagate(basis::RestrictedBasis, mod::Modulation, c0, ts;
-                              observables, sampling = :left, sector_check = true, order = :euler,
+                              observables, sampling = :left, sector_check = true, order = :auto,
                               dt = nothing, save_trajectory = false,
-                              drift_check = false, drift_tol = 1e-8, krylov_m = 30)
+                              drift_check = false, drift_tol = 1e-8, krylov_m = 30,
+                              slow = nothing, slow_dt = nothing)
     if sector_check
         for (di, d) in enumerate(mod.drives)
+            d.generator isa AbstractMatrix && continue                # already a basis superoperator: nothing to leak
             H  = d.generator isa AbstractDict ? d.generator : _empty_h(basis)
             js = d.generator isa AbstractDict ? _empty_jumps_basis(basis) : d.generator
             try
@@ -433,17 +487,24 @@ function propagate(basis::RestrictedBasis, mod::Modulation, c0, ts;
             end
         end
     end
-    L_base = build_liouvillian(basis, mod.Hdrift; jumps = mod.jumps, check_sector = sector_check)
+    L_base = _drift_super(basis, mod.Hdrift; jumps = mod.jumps, check_sector = sector_check)
     Ds = [_lower_drive(basis, d) for d in mod.drives]
     tgrid = collect(float.(ts))
     # A Selective gain reads the live state, so it can't be pre-sampled; route to the nonlinear stepper. This
     # branch must precede _sample_gain, which calls gain_value(env, t, nothing) and would crash on a Selective.
     if any(d.envelope isa Selective for d in mod.drives)
+        # :auto order: an explicit dt means the caller chose a substep resolution, where :rk4 is fastest and
+        # most accurate; with no dt the substep is the (likely coarse) sample gap, where :euler's expv step
+        # is exact for a constant gain, so it is the safe default.
+        ord = order === :auto ? (dt === nothing ? :euler : :rk4) : order
+        Lslow = slow === nothing ? nothing : slow isa AbstractMatrix ? slow :
+                build_liouvillian(basis, _empty_h(basis); jumps = slow, check_sector = false)
         return _propagate_feedback(basis, L_base, Ds, mod.drives, c0, tgrid;
                                    observables = observables, dt = dt, save_trajectory = save_trajectory,
                                    drift_check = drift_check, drift_tol = drift_tol,
-                                   krylov_m = krylov_m, order = order)
+                                   krylov_m = krylov_m, order = ord, Lslow = Lslow, slow_dt = slow_dt)
     end
+    slow === nothing || throw(ArgumentError("`slow` (multirate splitting) needs a Selective drive and order = :rk4"))
     rate_ts = [_sample_gain(d.envelope, tgrid, sampling) for d in mod.drives]
     return propagate_timedep(basis, L_base, Ds, rate_ts, c0, tgrid;
                              observables = observables, dt = dt, save_trajectory = save_trajectory,
@@ -675,6 +736,8 @@ function _modulation_generators(mod::Modulation)
     for p in keys(mod.Hdrift); H[p] = 1.0 + 0.0im; end
     jmp = copy(mod.jumps)
     for d in mod.drives
+        d.generator isa AbstractMatrix && throw(ArgumentError(
+            "reachability needs operator generators; drive \"$(d.label)\" is a precomputed superoperator (build the basis explicitly)"))
         if d.generator isa PauliDict
             for p in keys(d.generator); H[p] = 1.0 + 0.0im; end
         else
@@ -781,6 +844,7 @@ function _propagate_sequence_adaptive(basis::RestrictedBasis, segments, c0;
                                      jumps = Tuple{PauliDict,Float64}[], observables,
                                      kmax::Int = basis.N, samples_per_segment = 20,
                                      clusters = nothing, krylov_m = 30, dt = nothing)
+    observables = _obs_pairs(observables)
     basis.sym === nothing || throw(ArgumentError("propagate_sequence_adaptive needs an unsymmetrized basis (sym === nothing)"))
     N = basis.N
     obs_labels = PauliLabel[p for (_, o) in observables for p in keys(o)]
@@ -845,4 +909,31 @@ function _propagate_sequence_adaptive(basis::RestrictedBasis{<:AbstractIndex,Spi
     end
     return (ts = ts_all, traces = traces,
             boundaries = boundaries, dims = dims, basis_history = hist, final_state = c)
+end
+
+"""
+    propagate_sequence(s::FockSpinSpace, segments, ρ0; observables=[], samples=1) -> (; ts, traces, final)
+
+Dense exact-Fock piecewise-constant evolution: step `ρ0` through `segments = [(H, jumps, duration), …]`,
+each propagated matrix-free with `KrylovKit.exponentiate` on [`lindblad_action`](@ref). `observables` is a
+list of `name => operator`; `traces[name]` is `Re⟨op⟩` sampled at the start and `samples` times per segment.
+The time-dependent-control substrate for the exact engine (boson-GRAPE prerequisite); the dense twin of the
+vector [`propagate_sequence`](@ref).
+"""
+function propagate_sequence(s::FockSpinSpace, segments, ρ0; observables = Pair[], samples::Int = 1)
+    observables = _obs_pairs(observables)
+    ρ = Matrix{ComplexF64}(ρ0)
+    traces = Dict(string(name) => Float64[] for (name, _) in observables)
+    ts = Float64[]; t = 0.0
+    record!() = (push!(ts, t); for (name, op) in observables; push!(traces[string(name)], real(tr(op * ρ))); end)
+    record!()
+    for (H, jumps, dur) in segments
+        f = r -> lindblad_action(H, jumps, r)
+        dt = dur / samples
+        for _ in 1:samples
+            ρ = first(exponentiate(f, dt, ρ; ishermitian = false)); t += dt
+            record!()
+        end
+    end
+    return (; ts, traces, final = ρ)
 end

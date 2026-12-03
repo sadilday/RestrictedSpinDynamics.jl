@@ -85,6 +85,20 @@ end
         @test all(isapprox(v, r.traces["Iz1"][1]; atol = 1e-10) for v in r.traces["Iz1"])   # constant
     end
     
+    @testset "propagate: large-N product state still evolves (no absolute stationarity floor)" begin
+        # Coefficients carry a 1/2 per identity site, so at N = 48 every coefficient is ~2^-47 ~ 1e-14. The
+        # stationary-step skip must be relative to norm(c); an absolute 1e-12 floor froze this run entirely.
+        N = 48
+        b = restricted_basis(N, 1)
+        L = build_liouvillian(b, hamiltonian(zeeman(N, [1.0; zeros(N - 1)])))   # spin 1 precesses at 1 Hz
+        c0 = product_state_coeffs(b; mags = [(0.5, 0, 0); fill((0.0, 0.0, 0.0), N - 1)])
+        @test norm(c0) < 1e-12
+        r = propagate(b, L, c0, [0.0, 0.25]; observables = ["Ix" => spin_op(N, 1, 1), "Iy" => spin_op(N, 1, 2)])
+        @test isapprox(real(r.traces["Ix"][1]), 0.5; atol = 1e-9)
+        @test abs(real(r.traces["Ix"][end])) < 1e-6                 # a quarter turn later
+        @test isapprox(abs(real(r.traces["Iy"][end])), 0.5; atol = 1e-6)
+    end
+
     @testset "propagate: run to equilibrium completes" begin
         N = 3
         b = restricted_basis(N, N)
@@ -527,6 +541,137 @@ end
         c0 = state(b, polarized(1:N, :z)); ts = 0.0:0.5:1.0
         @test_throws MethodError propagate(b, "not a generator", c0, ts; observables = [])
     end
+end
+
+@testset "in-place assembly: _AssemblyPlan == allocating chain" begin
+    RSD = RestrictedSpinDynamics
+    b = restricted_basis(3, 3)
+    Lb = build_liouvillian(b, hamiltonian(jcoupling(3, 1, 2, 5.0), zeeman(3, [10.0, 12.0, 9.0]));
+                           jumps = dissipator(decay(3, 1:3, 0.3)))
+    D1 = build_liouvillian(b, PauliDict(); jumps = [(collective_pm(3, 1:3, -1), 1.0)], check_sector = false)
+    D2 = commutator_super(b, hamiltonian(zeeman(3, [1.0, 1.0, 1.0])))
+
+    plan = RSD._assembly_plan(Lb, [D1, D2])
+    buf = RSD._plan_buffer(plan)
+    for g in ([0.37, -1.2], [0.0, 2.5], [0.0, 0.0])        # incl. skip-logic parity on zero gains
+        @test Matrix(RSD._assemble!(buf, plan, g)) == Matrix(Lb + g[1] * D1 + g[2] * D2)
+    end
+    # buffer refill is idempotent: a second assemble at new gains carries no residue of the first
+    RSD._assemble!(buf, plan, [5.0, 5.0])
+    @test Matrix(RSD._assemble!(buf, plan, [0.37, -1.2])) == Matrix(Lb + 0.37 * D1 - 1.2 * D2)
+
+    # timedep end-to-end: planned (sparse) path == legacy (dense inputs force the allocating chain)
+    c0 = state(b, polarized(1:3, :z))
+    ts = 0.0:0.02:0.4
+    rates = [[0.5 + 0.4 * sin(3t) for t in ts], [0.2 * cos(2t) for t in ts]]
+    obs = ["mz" => total_spin_op(3, 3)]
+    rp = propagate_timedep(b, Lb, [D1, D2], rates, c0, ts; observables = obs)
+    rl = propagate_timedep(b, Matrix(Lb), [Matrix(D1), Matrix(D2)], rates, c0, ts; observables = obs)
+    @test maximum(abs, rp.traces["mz"] .- rl.traces["mz"]) < 1e-12
+end
+
+@testset "feedback orders: :auto routing + heun buffer parity" begin
+    N = 2
+    b = restricted_basis(N, N)
+    Hd = hamiltonian(jcoupling(N, 1, 2, 5.0))
+    G = zeeman(N, [0.0, 10.0])
+    ts = 0.0:0.05:1.0
+    obs = ["mz" => total_spin_op(N, 3), "mx" => total_spin_op(N, 1)]
+    c0 = state(b, polarized(1:N, :z))
+    Ox = total_spin_op(N, 1)
+    mkmod = modulation(N, Hd, drive(G, Selective((t, ctx) -> 0.6 + 0.3 * real(observe(ctx, Ox)))))
+
+    # :auto = :euler with no dt (expv exact for constant gain), :rk4 with explicit dt
+    cst = modulation(N, Hd, drive(G, Selective((t, ctx) -> 1.0)))
+    auto_nodt = propagate_modulation(b, cst, c0, ts; observables = obs)
+    stat = propagate(b, build_liouvillian(b, hamiltonian(Hd, G)), c0, ts; observables = obs)
+    @test maximum(abs.(auto_nodt.traces["mz"] .- stat.traces["mz"])) < 1e-8     # euler exactness preserved
+    auto_dt = propagate_modulation(b, cst, c0, ts; observables = obs, dt = 0.002)
+    rk4_dt = propagate_modulation(b, cst, c0, ts; observables = obs, dt = 0.002, order = :rk4)
+    @test auto_dt.traces["mz"] == rk4_dt.traces["mz"]                            # :auto + dt routes to rk4
+
+    # heun in-place buffers agree with rk4 at fine dt on a state-dependent gain
+    rh = propagate_modulation(b, mkmod, c0, ts; observables = obs, order = :heun, dt = 0.002)
+    r4 = propagate_modulation(b, mkmod, c0, ts; observables = obs, order = :rk4, dt = 0.002)
+    @test maximum(abs.(rh.traces["mx"] .- r4.traces["mx"])) < 1e-5
+end
+
+@testset "observables normalization: bare operators auto-named" begin
+    b = restricted_basis(2, 2)
+    L = build_liouvillian(b, hamiltonian(jcoupling(2, 1, 2, 5.0)); jumps = dissipator(decay(2, 1:2, 0.5)))
+    c0 = state(b, polarized(1:2, :z))
+    mz = total_spin_op(2, 3); mx = total_spin_op(2, 1)
+    ts = 0.0:0.1:0.5
+    ref = propagate(b, L, c0, ts; observables = ["mz" => mz, "mx" => mx])
+    bare = propagate(b, L, c0, ts; observables = [mz, mx])
+    @test bare.traces["obs1"] == ref.traces["mz"] && bare.traces["obs2"] == ref.traces["mx"]
+    single = propagate(b, L, c0, ts; observables = mz)                    # one bare operator
+    @test single.traces["obs1"] == ref.traces["mz"]
+    pair = propagate(b, L, c0, ts; observables = "mz" => mz)              # one pair
+    @test pair.traces["mz"] == ref.traces["mz"]
+    mixed = propagate(b, L, c0, ts; observables = ["mz" => mz, mx])       # pairs and bare ops mix
+    @test mixed.traces["obs2"] == ref.traces["mx"]
+    H = hamiltonian(jcoupling(2, 1, 2, 5.0))
+    lab = reachable_labels(2, 2, H, (b, Vector{ComplexF64}(c0)); observables = [mz], direction = :observable)
+    @test lab == reachable_labels(2, 2, H, (b, Vector{ComplexF64}(c0));
+                                  observables = ["mz" => mz], direction = :observable)
+    # the seeds family accepts the same forms (via _seed_labels): pairs == bare op == label vector
+    @test observable_labels(2, 2, H, mz) == observable_labels(2, 2, H, ["mz" => mz]) ==
+          observable_labels(2, 2, H, collect(keys(mz)))
+    @test detectable(2, 2, H, mz).verdict == detectable(2, 2, H, ["mz" => mz]).verdict
+end
+
+@testset "propagate method=:cached == :krylov on a uniform grid" begin
+    b = restricted_basis(4, 3)
+    H = hamiltonian(jcoupling(4, 1, 2, 7.0), jcoupling(4, 2, 3, 5.0), zeeman(4, [10.0, 25.0, -5.0, 40.0]))
+    L = build_liouvillian(b, H; jumps = dissipator(decay(4, 1:4, 0.4)))
+    c0 = Vector{ComplexF64}(state(b, polarized(1:4, :x)))
+    obs = ["mx" => total_spin_op(4, 1), "mz" => total_spin_op(4, 3)]
+    ts = collect(0.0:0.002:0.5)
+    rk = propagate(b, L, c0, ts; observables = obs)
+    rc = propagate(b, L, c0, ts; observables = obs, method = :cached)
+    for (name, _) in obs
+        @test maximum(abs.(rk.traces[name] .- rc.traces[name])) < 1e-8
+    end
+    # grid starting off t=0 (lead-in on the dt grid) and the tighter droptol
+    ts2 = collect(0.002:0.002:0.1)
+    rk2 = propagate(b, L, c0, ts2; observables = obs)
+    rc2 = propagate(b, L, c0, ts2; observables = obs, method = :cached, cache_droptol = 1e-14)
+    @test maximum(abs.(rk2.traces["mx"] .- rc2.traces["mx"])) < 1e-9
+    # guards: non-uniform grid and off-grid first sample refuse rather than mis-step
+    @test_throws ArgumentError propagate(b, L, c0, [0.0, 0.01, 0.03]; observables = obs, method = :cached)
+    @test_throws ArgumentError propagate(b, L, c0, [0.003, 0.005, 0.007]; observables = obs, method = :cached)
+end
+
+@testset "steady_state: iterative GMRES == direct LU" begin
+    b1 = restricted_basis(1, 1)
+    L1 = build_liouvillian(b1, PauliDict(); jumps = thermal_relaxation(1, 1:1, 1.0; p_eq = 0.4))
+    @test maximum(abs, steady_state(b1, L1; method = :iterative) .- steady_state(b1, L1; method = :direct)) < 1e-8
+
+    b3 = restricted_basis(3, 3)   # driven-dissipative: pump + decay, a nontrivial NESS
+    L3 = build_liouvillian(b3, hamiltonian(jcoupling(3, 1, 2, 5.0), zeeman(3, [10.0, 12.0, 9.0]));
+                           jumps = vcat(dissipator(decay(3, 1:3, 0.3)), [(collective_pm(3, 1:3, +1), 0.5)]),
+                           check_sector = false)
+    cd = steady_state(b3, L3; method = :direct)
+    ci = steady_state(b3, L3; method = :iterative)
+    @test maximum(abs, cd .- ci) < 1e-8
+    @test steady_state(b3, L3) == cd                                     # :auto at small dim is exactly :direct
+    @test maximum(abs, steady_state(b3, L3; method = :iterative, x0 = cd) .- cd) < 1e-10   # warm start accepted
+    @test_throws ArgumentError steady_state(b3, L3; method = :bogus)
+end
+
+@testset "sweep_field: threaded == serial per point" begin
+    b = restricted_basis(2, 2)
+    Iz = spin_op(2, 1, 3)
+    mkL(Γ) = build_liouvillian(b, hamiltonian(jcoupling(2, 1, 2, 5.0)); jumps = decay(2, 1:2, Γ))
+    ro = (bb, L) -> real(expect(bb, steady_state(bb, L), Iz))
+    fl = [0.5, 1.0, 2.0, 4.0]
+    st = sweep_field(b, fl, mkL, ro; threaded = false)
+    mt = sweep_field(b, fl, mkL, ro; threaded = true)
+    @test st.values == mt.values
+    rv_s = rate_vs_field(b, fl, mkL, Vector{ComplexF64}(state(b, polarized(1:2, :z))), Iz; threaded = false)
+    rv_t = rate_vs_field(b, fl, mkL, Vector{ComplexF64}(state(b, polarized(1:2, :z))), Iz; threaded = true)
+    @test rv_s.rates == rv_t.rates
 end
 
 @testset "spectrum + peaks: FID -> lines" begin

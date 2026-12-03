@@ -42,8 +42,6 @@ julia> round(s.freqs[argmax(abs.(s.spectrum))]; digits = 1)   # peak at +20 Hz
 20.0
 ```
 
-!!! warning "Experimental"
-    FID post-processing is experimental in v1: deterministic, but not yet under a unit-test gate; the API may change.
 """
 function spectrum(fid::AbstractVector, dt::Real; lb::Real = 0.0, zerofill::Integer = 0, window = nothing)
     dt > 0 || throw(ArgumentError("dt must be positive, got $dt"))
@@ -84,8 +82,6 @@ julia> Tuple(round.(first.(pk); digits = 1))   # +20 Hz strongest, then -30 Hz
 (20.0, -30.0)
 ```
 
-!!! warning "Experimental"
-    FID post-processing is experimental in v1: deterministic, but not yet under a unit-test gate; the API may change.
 """
 function peaks(freqs::AbstractVector, spectrum::AbstractVector; height::Real = 0.1, n = nothing)
     length(freqs) == length(spectrum) ||

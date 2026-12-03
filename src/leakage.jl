@@ -1,6 +1,6 @@
 # Grade-leakage superoperator Q𝓛P: the flow across the truncation boundary that grade-kmax propagation drops.
 
-using LinearAlgebra: norm
+using LinearAlgebra: norm, eigen, Diagonal, inv, I
 
 """
     LeakageMap
@@ -157,8 +157,19 @@ function superradiance_leakage(N::Int, kmax::Int; gamma::Real = 1.0, spins = 1:N
     return leakage_operator(N, kmax, PauliDict(); jumps = [(L, float(gamma))], extra_grades = extra_grades)
 end
 
+# Drazin (group) inverse of an index-1 matrix (semisimple zero eigenvalue): invert the nonzero spectrum
+# and annihilate the kernel via the (oblique) spectral projectors. For a non-normal A this differs from the
+# Moore-Penrose pseudoinverse; it is the one that appears in the z -> 0 limit of the resolvent (the
+# generalized Schur complement). Backs effective_liouvillian(...; generalized = true).
+function _drazin_inverse(A::AbstractMatrix; tol::Real = 1e-8)
+    F = eigen(Matrix(ComplexF64.(A)))
+    thr = tol * maximum(abs, F.values; init = 0.0)
+    d = ComplexF64[abs(l) > thr ? inv(l) : zero(ComplexF64) for l in F.values]
+    return F.vectors * Diagonal(d) * inv(F.vectors)
+end
+
 """
-    effective_liouvillian(basis, L, kept) -> (; basis, L)
+    effective_liouvillian(basis, L, kept; generalized = false) -> (; basis, L)
 
 The projection-operator (Nakajima-Zwanzig) effective generator on the `kept` sub-basis, with the complement
 `Q` **adiabatically eliminated**: the Schur complement
@@ -175,11 +186,14 @@ stationary and slow dynamics when the eliminated `Q`-space is fast. It generaliz
 (fold a fast partner into an effective generator) to an arbitrary projector; the `P`-component of the full
 stationary state is exactly the stationary state of `L`.
 
-!!! warning "Experimental"
-    The eliminated block `L_QQ` must be invertible: the identity (trace) mode never decays, so it must
-    be kept, and any other conserved/slow mode left in `Q` makes the reduction ill-defined (a near-singular
-    `L_QQ` triggers a warning). This is the effective-generator (zero-frequency) limit of the full
-    non-Markovian Nakajima-Zwanzig propagation, [`memory_kernel`](@ref).
+Pass `generalized = true` to use the **Drazin** (group-inverse) Schur complement
+`L_PP - L_PQ L_QQ^D L_QP` in place of the ordinary inverse. This is the finite part of the self-energy
+`Sigma(z) = L_PQ (z - L_QQ)^{-1} L_QP` as `z -> 0`, so it stays well-defined when `L_QQ` is singular - the
+case where a slow or undamped mode (e.g. a long-lived singlet state) sits in the eliminated grades. It
+equals the ordinary result when `L_QQ` is invertible and, because `L` is non-normal, differs from the
+Moore-Penrose pseudoinverse. A nonzero pole residue `M0 = L_PQ (I - L_QQ L_QQ^D) L_QP` means an undamped
+mode feeds back into `kept` so no exact reduction onto `kept` alone exists (a warning fires); retain that
+mode in `kept`.
 
 # Examples
 ```jldoctest
@@ -193,7 +207,8 @@ julia> (length(r.basis), size(r.L))
 (7, (7, 7))
 ```
 """
-function effective_liouvillian(basis::RestrictedBasis, L::AbstractMatrix, kept::RestrictedBasis)
+function effective_liouvillian(basis::RestrictedBasis, L::AbstractMatrix, kept::RestrictedBasis;
+                               generalized::Bool = false, tol::Real = 1e-8)
     n = size(L, 1)
     length(basis) == n || throw(DimensionMismatch("L is $(size(L)), expected $n x $n for the basis"))
     Pidx = Int[lookup(basis, p) for p in kept.labels]
@@ -206,6 +221,14 @@ function effective_liouvillian(basis::RestrictedBasis, L::AbstractMatrix, kept::
     LPP = Matrix(Ls[Pidx, Pidx])
     isempty(Qidx) && return (; basis = kept, L = LPP)            # nothing to eliminate
     LPQ = Matrix(Ls[Pidx, Qidx]); LQP = Matrix(Ls[Qidx, Pidx])
+    if generalized                                              # Drazin Schur complement: finite part of Σ(z) as z→0, well-defined for singular L_QQ
+        LQQ = Matrix(Ls[Qidx, Qidx])
+        Dd  = _drazin_inverse(LQQ; tol = tol)
+        M0  = LPQ * (I - LQQ * Dd) * LQP                        # DC obstruction (pole residue of Σ): nonzero => an undamped Q-mode feeds back
+        norm(M0) > 1e-6 * max(norm(LPQ) * norm(LQP), 1) &&
+            @warn "effective_liouvillian(generalized): an undamped Q-mode feeds back (||M0|| = $(norm(M0))); no exact reduction onto `kept`, retain the slow mode" maxlog = 1
+        return (; basis = kept, L = LPP - LPQ * Dd * LQP)
+    end
     Y = Ls[Qidx, Qidx] \ LQP                                     # Y = L_QQ⁻¹ L_QP by one sparse-LU factor-and-solve of L_QQ (Schur elimination of Q; no inverse formed)
     all(isfinite, Y) ||
         error("effective_liouvillian: L_QQ is singular; a conserved/slow mode is in Q (keep it in `kept`)")

@@ -81,15 +81,6 @@ singlet projector is `I/4 − I₁·I₂`, grades 0 and 2), so reading a rank-`r
 `kmax ≥ r`. On a symmetry-adapted basis, coupling a subset that splits a magnetic-equivalence orbit interacts
 with the permutation adaptation (the Schur-Weyl other factor), fine for readout but take the two together.
 
-!!! warning "Experimental"
-    A dense small-subset readout layer, not covered by the v1 stability guarantee. Scope limits of the
-    current implementation: only the sequential coupling tree is built (`order = :sequential`; the other
-    trees, related by 6j/9j recoupling, throw). The `singlet_op`/`triplet0_op`/`singlet_order_op`
-    [`CoupledBasis`](@ref) methods are two-spin convenience wrappers; past the pair, use [`manifold_op`](@ref)
-    (the total-spin-`S` projector) or [`coupled_op`](@ref) with explicit indices, and [`coupled_state`](@ref)
-    to prepare a coupled eigenstate as an initial state. [`CoupledState`](@ref) carries the SU(2) labels
-    `S, M, tree` but not the `S_n` permutation irrep, which stays with [`SpinClasses`](@ref)/[`PointGroup`](@ref).
-
 # Examples
 ```jldoctest
 julia> cb = couple(restricted_basis(2, 2), [1, 2]);          # two spin-1/2 → singlet ⊕ triplet
@@ -233,7 +224,7 @@ end
     manifold_op(cb, S) -> native operator
 
 The projector `Σ_M |S,M⟩⟨S,M|` onto the total-spin-`S` manifold of a coupled subset `cb`, in the host
-representation — the N-spin generalization of [`singlet_op`](@ref) (`S = 0`) / [`triplet0_op`](@ref) past the
+representation, the N-spin generalization of [`singlet_op`](@ref) (`S = 0`) / [`triplet0_op`](@ref) past the
 two-spin case. `S` is an integer, half-integer, or `Rational` total spin present in `cb`.
 """
 function manifold_op(cb::CoupledBasis, S)

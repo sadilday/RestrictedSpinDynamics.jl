@@ -94,13 +94,22 @@ function solomon_rates(b, ω0, J)
 end
 
 """
-    DipolarRelaxation(coords, gammas; τc | J, ω0, pairs=all, thermalize=false, β=0.0, secular=true)
+    DipolarRelaxation(coords, gammas; τc | J, ω0, pairs=all, thermalize=false, β=0.0)
 
 Dipole-dipole (NOE) relaxation between spin `pairs` (default: all pairs), from atomic `coords` (Å) and
 gyromagnetic ratios `gammas` (rad/s/T). Supply `τc` (→ `BPP`) or a `SpectralDensity` `J`; `ω0` is the
 Larmor frequency (rad/s). Produces the Solomon weights W₀,W₁,W₂ at frequencies 0, ω0, 2ω0. `thermalize=true`
 applies KMS detailed balance with `β = ħ/(kT)` for a Boltzmann `∝ e^{-βH0}` steady state (required far from
 equilibrium; Bengs & Levitt, JMR 310 (2020) 106645); `false` gives symmetric ∞-temperature rates.
+
+!!! note "Longitudinal (Solomon/NOE) model: transverse rate is incomplete"
+    This backend is the Solomon cross-relaxation (NOE) network. Its **longitudinal** rates (the auto-rate
+    `ρ` and cross-rate `σ`, hence `R1` and the NOE) are exact and include the `J(0)` term. Its **transverse**
+    `R2`, however, carries only the lifetime (non-adiabatic) contribution from the W₀/W₁/W₂ transition
+    jumps; it omits the secular *adiabatic* dephasing from the secular dipolar Hamiltonian (`∝ J(0)`), which
+    dominates `R2` in the slow-tumbling regime. For a full Bloch-Redfield-Wangsness `R2` use
+    [`redfield_jumps`](@ref) (which builds the `ω = 0` secular dephasing) or, for an eliminated fast-relaxing
+    partner, [`DipolarSecondKind`](@ref) (whose `R2` is pinned to the Hwang-Freed form in the tests).
 
 # Examples
 ```jldoctest
@@ -118,16 +127,15 @@ struct DipolarRelaxation{S<:SpectralDensity} <: RelaxationModel
     ω0::Float64
     thermalize::Bool
     β::Float64
-    secular::Bool
 end
 
 function DipolarRelaxation(coords, gammas; τc = nothing, J::Union{Nothing,SpectralDensity} = nothing,
-                           ω0, pairs = nothing, thermalize = false, β = 0.0, secular = true)
+                           ω0, pairs = nothing, thermalize = false, β = 0.0)
     Jd = J === nothing ? BPP(τc === nothing ? error("supply τc or J") : Float64(τc)) : J
     N = length(coords)
     prs = pairs === nothing ? [(i, j) for i in 1:N-1 for j in i+1:N] : [Tuple(p) for p in pairs]
     return DipolarRelaxation(collect(coords), collect(Float64, gammas), prs, Jd,
-                             Float64(ω0), thermalize, Float64(β), secular)
+                             Float64(ω0), thermalize, Float64(β))
 end
 
 _scale(d::PauliDict, s) = PauliDict(p => s * c for (p, c) in d)

@@ -18,10 +18,6 @@ julia> round(nyquist_sigma(T = 300, R = 50, bandwidth = 1000); sigdigits = 3)
 2.88e-8
 ```
 
-!!! warning "Experimental"
-    The detection-noise post-processing family (`nyquist_sigma`, [`add_detection_noise`](@ref),
-    [`add_detection_noise_real`](@ref)) is experimental in v1: it is a convenience layer over the observable
-    traces with no correctness gate yet, and its API may change. It never touches propagation.
 """
 nyquist_sigma(; T, R, bandwidth) = sqrt(4 * _kB * T * R * bandwidth)
 

@@ -31,6 +31,7 @@ include("basis/pauli.jl")
 include("basis/ladder.jl")               # before basis.jl (weight-sector enumeration)
 include("basis/boson.jl")                # before basis.jl (bosonic CV companion to the spin ladder)
 include("basis/spinboson.jl")            # before basis.jl (mixed spin-boson = ladder × boson)
+include("basis/fermion.jl")              # before operators.jl (Jordan-Wigner fermions -> Pauli, needs the ladder)
 include("basis/spin_tensor.jl")
 include("symmetry/adaptation.jl")        # before basis.jl (orbit bases)
 include("basis/basis.jl")
@@ -39,6 +40,7 @@ include("basis/sparse_ladder.jl")        # N > 64 ladder label (needs _LADDER_T/
 include("basis/sparse_spin_tensor.jl")   # N > 64 higher-spin tensor label (needs TensorTable/_decompose_site from spin_tensor.jl)
 include("dla.jl")
 include("operators.jl")
+include("fock.jl")                   # dense exact-Fock engine (absorbed from lib/FockDynamics); needs dense_operator
 include("couple.jl")                 # Clebsch-Gordan coupling of a subset into its singlet/triplet basis
 include("symmetry/analysis.jl")
 
@@ -61,6 +63,7 @@ include("stochastic.jl")
 include("pome.jl")
 include("memory_kernel.jl")
 include("tcl.jl")
+include("heom.jl")                   # hierarchical equations of motion (non-Markovian, bosonic bath; EXPERIMENTAL)
 include("no_jump.jl")               # conditional (no-jump) non-Hermitian H + superoperator
 include("adiabatic_elimination.jl") # Hilbert-space adiabatic elimination (seeded by no_jump_hamiltonian)
 include("symmetry/blocks.jl")
@@ -81,19 +84,56 @@ include("integrations.jl")          # backend-neutral model handoff to external 
 # Public API, grouped by subsystem.
 # Pauli-string algebra (pauli.jl)
 export PauliLabel, PAULI_ID, grade, order_parity, pauli_mult, pauli_comm
-# backend-neutral model handoff to external solvers (integrations.jl + QuantumCumulants extension)
+# backend-neutral model handoff to external solvers (integrations.jl + QuantumCumulants extension): the
+# pure-spin contract and the continuous-variable contract (a coil mode + the BosonMapping approximation axis)
+# are both public as of v0.9.2. to_quantumcumulants(::ModelContract) ships via the QC extension.
 export SpinContract, SpinTerm, spin_contract, to_quantumcumulants
+export ModelContract, model_contract, BosonMapping, TwoLevel, DysonMaleev, HolsteinPrimakoff,
+       HolsteinPrimakoffTaylor, Villain, Schwinger
+# the zero-arg mappings are constructed via their types (TwoLevel()/...); only the parameterized ones get a builder
+export holstein_primakoff_taylor, schwinger
 # ladder (σ⁺/σ⁻/Z) algebra for weight sectors (ladder.jl)
 export LadderLabel, LADDER_ID, LadderDict, lgrade, lweight, ladder_mult, ladder_comm, pauli_to_ladder, ladder_to_pauli
-# bosonic (CV) and mixed spin-boson algebra (boson.jl / spinboson.jl): built but NOT exported in v0.9.1 -
-# the continuous-variable surface lands as a headline in v0.9.2. The code and tests stay; only the public
-# export (and its docs) are deferred. To re-enable, restore these two export lines and the bosonic entries
-# on the moment-generator export line below.
+# bosonic (CV) algebra + builders (boson.jl) - the continuous-variable surface, STABLE as of
+# v1.0.0 (the moment hierarchy is approximate; see docs/src/stability.md). Mixed spin-boson algebra below.
+# op-dict tier (bop_mult/bop_comm/bop_dag) stays internal, matching ladder's lop_*/tensor's top_* (callable qualified)
+export BosonLabel, BOSON_ID, BosonDict, bgrade, bweight, boson_mult, boson_comm,
+       bcreate, bdestroy, bnumber, displace
+export boson_basis, boson_hamiltonian, boson_relaxation, caldeira_leggett_relaxation, dephasing_bath_relaxation
+# mixed spin-boson algebra + builders (spinboson.jl): N spins + nmode coil modes, the RASER moment picture
+export SpinBosonLabel, SPINBOSON_ID, SpinBosonDict, sbgrade, sbweight, spinboson_mult, spinboson_comm,
+       sb_from_ladder, sb_from_boson, sb_sigma_plus, sb_sigma_minus, sb_sigma_z, sb_create, sb_destroy, sb_number
+export spinboson_basis, spinboson_hamiltonian, spinboson_relaxation, polariton_op
+# fermionic (Jordan-Wigner) algebra (fermion.jl): anticommuting c/c† mapped to Pauli strings, run on the spin
+# engine. STABLE (construction + JW render + free-fermion gate; fermion baths are experimental HEOM, native grade basis later).
+export FermionLabel, FERMION_ID, FermionDict, fgrade, fweight, fermion_mult, fermion_comm,
+       fcreate, fdestroy, fnumber, jordan_wigner, hopping, density_interaction, fermion_hamiltonian
+# moment generators, rank-1 readout covectors, and analytic moment seeds (liouvillian.jl)
+export boson_moment_generator, spinboson_moment_generator, moment_expect, normal_modes
+export field_quadrature_readout, collective_spin_readout
+# the plural seed-vector builders are public; the singular one-moment helpers (coherent_moment/...) stay internal
+export coherent_moments, fock_moments, thermal_moments, squeezed_moments,
+       product_moments, spin_expect_excited, spin_expect_mixed
+# dense exact-Fock engine (fock.jl) - the finite-dimensional representation of the boson/spin-boson algebra,
+# the exact reference the moment hierarchy is validated against. The elementary matrix operators
+# (destroy/create/number/sigma_*/collective_*/nmodes/embed) are an INTERNAL kernel: the public path is to build
+# H/jumps/observables symbolically (the b*/sb* algebra, spinboson_hamiltonian, ...) and let dense_operator render
+# them on the space - steady_state/propagate/expect accept symbolic dicts directly (so bare destroy/create, which
+# collide with QuantumOptics.jl/QuantumCumulants.jl, stay out of the namespace).
+export FockSpinSpace, lindblad_action, liouvillian_dense, liouvillian_gap, resize_density
+export number_variance, fano_factor, mandel_q, photon_distribution, top_population, reduced_mode, wigner,
+       adaptive_ncut, quadrature, quadrature_variance, squeezing
+export excitation_numbers, coherence_pairs, build_sector_liouvillian, steady_state_sector
+export fock_dm, coherent_dm, thermal_dm, squeezed_dm, spin_excited_dm, spin_mixed_dm, fock_spin_state
+# majorization / reachability / thermomajorization diagnostics on the dense companion (fock.jl): EXPERIMENTAL
+export lorenz_curve, majorizes, reachable_expectation_bound
+export gibbs_state, thermomajorization_curve, thermomajorizes, free_energy, athermality
 # higher-spin (spin > 1/2) spherical-tensor representation (spin_tensor.jl)
 export SpinTensorLabel, TensorDict, spin_tensor_basis, spin_matrix, spin_dim, st_bits,
        tensor_op, tensor_mult, tensor_comm, tensor_table, tensor_state, st_grade, st_weight, st_rank
 # restricted basis + pluggable index backends (basis.jl)
 export RestrictedBasis, restricted_basis, lookup, basis_size, memory_estimate, hilbert_dim, dla_dimension, dla_report
+export ik_labels, ik_basis   # Spinach-compatible IK topology schemes: EXPERIMENTAL
 export identity_label
 export AbstractIndex, DictIndex, SortedIndex, RadixIndex
 export ClusterSpec
@@ -109,11 +149,12 @@ export SymmetryBlocks, IrrepBlock, symmetry_blocks, block_liouvillian, block_pro
 # named Hamiltonian terms + builders; compose via `hamiltonian(...)` (hamiltonians.jl)
 export hamiltonian, zeeman, jcoupling, ising, xy, dipolar, csa, drive_field
 export drive_hamiltonian, dipolar_hamiltonian, csa_hamiltonian
+export knight   # Korringa/Knight electron-bath coherent shift (experimental)
 export quadrupole, quadrupole_hamiltonian   # higher-spin (spin >= 1) coherent term
 # operator primitives, observables, initial-state helpers (operators.jl)
 export PauliDict, spin_op, spin_pm, pauli_label, dense_operator,
        singlet_coeffs, expect, purity, product_state_coeffs, collective_pm, op_mult,
-       op_add, total_spin_op, op_comm, field_component, spin_weight, dipolar_constant
+       op_add, op_scale, total_spin_op, op_comm, field_component, spin_weight, dipolar_constant, dd_cross_correlation
 export singlet_op, triplet0_op, singlet_order_op, near_equivalence
 export couple, CoupledBasis, CoupledState, coupled_op, coupled_state, manifold_op   # Clebsch-Gordan subset coupling (singlet/triplet basis): EXPERIMENTAL
 # composable initial states: projectors (`pure`) + weighted mixtures (`mixture`) (states.jl)
@@ -126,7 +167,8 @@ export QuadrupolarRelaxation, quadrupole_relaxation   # higher-spin (spin >= 1) 
 export inner_sphere_r1
 export CSARelaxation, csa_principal, dipolar_operators, csa_operators, quadrupole_operators
 # composable Lindblad channels + mechanism jump-list builders (dissipators.jl)
-export dissipator, decay, pump, dephasing, thermal_relaxation, dipolar_relaxation
+export dissipator, decay, pump, dephasing, thermal_relaxation, dipolar_relaxation, reset_super
+export korringa_relaxation, korringa_operators   # Korringa/Knight conduction-electron T1 channel + bare operators (experimental)
 export scalar_relaxation, scalar_second_kind_relaxation, dipolar_second_kind_relaxation, csa_relaxation,
        dissipators_from_kossakowski, kossakowski_matrix
 # chemical-exchange networks in the restricted basis (compartments.jl)
@@ -142,12 +184,14 @@ export davies_jumps, bengs_levitt_jumps   # thermalized (detailed-balance) GKSL:
 # bundled spin-system spec (mixed electron/nuclear) + presets + one-call `simulate` (spin_system.jl)
 export SpinSystem, nspin, spin_radix, ISOTOPE_GAMMA, ISOTOPE_SPIN, mean_field_reduce, simulate
 # Liouvillian assembly + sector closure (liouvillian.jl)
-export build_liouvillian, check_sector_closure, orbit_dissipator   # bosonic moment generators (boson_moment_generator, spinboson_moment_generator, moment_expect, normal_modes) deferred to v0.9.2
+export build_liouvillian, check_sector_closure, orbit_dissipator   # moment generators (boson/spinboson_moment_generator, moment_expect, normal_modes) exported above with the CV surface
 # grade-leakage superoperator Q L P at the truncation boundary (leakage.jl)
 export LeakageMap, leakage_operator, leakage_block, leakage_flow, leakage_rate, superradiance_leakage
 export effective_liouvillian   # projection-operator (Nakajima-Zwanzig) effective generator: EXPERIMENTAL
 export memory_kernel, MemoryKernel   # non-Markovian NZ memory-kernel propagation (pseudomode embedding): EXPERIMENTAL
 export tcl_generator, TCLGenerator   # time-convolutionless time-local reduction (order 2 / :exact): EXPERIMENTAL
+export BosonicBath, LorentzianBath, DrudeLorentzBath, electron_bath, HEOMGenerator, HEOMMatrixFree, heom_generator, heom_propagate, heom_steady_state   # hierarchical equations of motion (bosonic / Korringa electron bath, non-perturbative): EXPERIMENTAL
+export FermionicBath, FermionicLorentzianBath, FermionicDrudeBath, FermionicHEOMGenerator   # odd-coupling (Grassmann) fermionic HEOM via heom_generator: EXPERIMENTAL
 export no_jump_hamiltonian, no_jump_liouvillian   # conditional (no-jump / MCWF-drift) generator: EXPERIMENTAL
 export adiabatic_elimination   # manifold adiabatic elimination (Reiter-Sorensen), space = :hilbert | :liouville: EXPERIMENTAL
 # opt-in ORCA-style run logging (runlog.jl)
@@ -160,11 +204,13 @@ export BasisTooLargeError           # max_dim budget guard for reachable/auto bu
 export observable_labels, observable_basis
 export stabilizable, detectable     # stability-relaxed verdicts (experimental)
 export grade_tiers, grade_reduce    # multigrade-truncation FOM auto-tiering + builder (experimental)
+export grade_purity_profile, grade_flow_horizon, grade_flow_decompose, minimum_grade   # grade-flow horizon diagnostics + Poisson-channel decomposition + composite cutoff (experimental)
+export lanczos_coefficients, lanczos_loss, krylov_complexity   # exact operator-growth (Lanczos/Krylov) diagnostics (experimental)
 # time propagation: Krylov (CPU/GPU) + dense reference (propagation.jl, gpu.jl). `propagate` is the unified
 # verb (dispatches on generator type); every `propagate_*` is a thin forwarder (see Public API & Stability).
 export propagate, propagate_dense, propagate_gpu, propagate_timedep
 export Ensemble, ensemble, propagate_ensemble
-export commutator_super, field_ramp, linear_ramp, steady_state, initial_rate, rate_vs_field, sweep_field
+export commutator_super, left_super, right_super, field_ramp, linear_ramp, steady_state, initial_rate, rate_vs_field, sweep_field
 # stochastic Liouville / classical-bath exchange (stochastic.jl)
 export sle, SLE, two_state_exchange, propagate_sle   # stochastic_liouvillian is the internal engine behind sle / propagate(::SLE)
 # post-Markovian master equation (pome.jl): EXPERIMENTAL
@@ -185,7 +231,9 @@ export ControlObjective, MaximizeExpectation, StateOverlap, TrajectoryFit
 export Actuator, actuator, ParametricDrive, parametric_drive
 export ControlProblem, control, control_gradient, grape
 # Held off the public v0.9.1 surface (defined + tested, callable qualified): TransientGain, OperatingPoint
-# (specialized objectives) and ness_gradient (steady-state synthesis adjoint) - see docs/src/stability.md.
+# (specialized objectives), ness_gradient (steady-state synthesis adjoint) and floquet_gradient (the
+# periodically-driven steady-state adjoint; -> v0.9.3 with the spin-boson control surface) - see
+# docs/src/stability.md.
 # System identification + state estimation live in the RestrictedSpinDynamics.Inference submodule (namespaced,
 # not re-exported): Inference.fit / uncertainty / multistart / info_criteria / report / tomography / smooth /
 # moving_horizon / step!. See the Inference reference page.

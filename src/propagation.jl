@@ -2,6 +2,7 @@
 
 using ExponentialUtilities
 using LinearAlgebra
+import KrylovKit
 
 # Per-run counters + trace-drift canary shared by the CPU steppers.
 mutable struct _StepStats
@@ -32,10 +33,16 @@ _FallbackCache() = _FallbackCache(nothing, nothing)
 # One expv substep of size `h` under constant `L`; shared by `_propagate_cpu` and `_propagate_feedback`.
 function _expv_substep(L, c, h, Lc, krylov_m, fb::_FallbackCache, label)
     mul!(Lc, L, c)                                    # `Lc` scratch; `fb` caches the dense fallback below
-    norm(Lc) > 1e-12 * max(norm(c), 1.0) || return c   # skip stationary steps (L·c ≈ 0 ⇒ exp(hL)c = c)
+    # skip stationary steps (L·c ≈ 0 ⇒ exp(hL)c = c). The test is RELATIVE: coefficients carry a 1/2 per identity
+    # site, so every state's norm shrinks like 2^-N and an absolute floor froze all propagation for N ≳ 40.
+    nc = norm(c)
+    (nc > 0 && norm(Lc) > 1e-12 * nc) || return c
     # exact dense exp(h·L) step, cached per (L, h): the breakdown fallback (matches propagate_dense).
+    # The key carries a content hash: in-place assembly (`_assemble!`) refills one shared sparse buffer per
+    # step, so objectid alone would replay a stale propagator after the values change. O(nnz) hash on a cold
+    # path only; the O(n^3) exp dominates.
     dense_step() = begin
-        k = (objectid(L), h)
+        k = (objectid(L), h, L isa SparseMatrixCSC ? hash(nonzeros(L)) : UInt(0))
         k == fb.key || (fb.P = exp(Matrix(h .* L)); fb.key = k)
         @warn "$label: Krylov expv broke down near the decayed steady state; using an exact dense " *
               "exp(h·L) step instead (O(n^3), slow at large n)." maxlog = 1
@@ -59,8 +66,13 @@ end
 function _propagate_cpu(basis::RestrictedBasis, Lat, c0, ts;
                         observables, dt, save_trajectory, drift_check, drift_tol, krylov_m, label,
                         progress = nothing)
+    observables = _obs_pairs(observables)
     N = basis.N
     idI = lookup(basis, identity_label(basis))   # PAULI_ID or LADDER_ID per the basis representation
+    if drift_check && eltype(basis.labels) <: Union{BosonLabel,SpinBosonLabel}
+        throw(ArgumentError("drift_check tracks trace conservation of a density vector; a bosonic / " *
+            "spin-boson basis carries a (non-trace-conserving) moment vector, so pass drift_check=false."))
+    end
     tgrid = collect(float.(ts))
     @assert issorted(tgrid) "ts must be sorted"
     default_gap = length(tgrid) > 1 ? minimum(diff(tgrid)) : tgrid[1]
@@ -146,7 +158,9 @@ end
 # live state each substep (`drives` = per-channel Selective envelopes; `Ds` = index-aligned unit-strength Dⱼ).
 function _propagate_feedback(basis::RestrictedBasis, L_base, Ds, drives, c0, ts;
                              observables, dt, save_trajectory, drift_check, drift_tol,
-                             krylov_m, order = :euler, label = "propagate_feedback")
+                             krylov_m, order = :euler, label = "propagate_feedback",
+                             Lslow = nothing, slow_dt = nothing)
+    observables = _obs_pairs(observables)
     N = basis.N
     idI = lookup(basis, identity_label(basis))
     tgrid = collect(float.(ts))
@@ -154,7 +168,8 @@ function _propagate_feedback(basis::RestrictedBasis, L_base, Ds, drives, c0, ts;
     default_gap = length(tgrid) > 1 ? minimum(diff(tgrid)) : tgrid[1]
     substep = isnothing(dt) ? default_gap : dt
     substep > 0 || error("dt must be positive")
-    order in (:euler, :heun) || throw(ArgumentError("order must be :euler or :heun"))
+    order in (:euler, :heun, :rk4) || throw(ArgumentError("order must be :euler, :heun or :rk4"))
+    Lslow === nothing || order === :rk4 || throw(ArgumentError("multirate `slow` splitting needs order = :rk4"))
 
     c = Vector{ComplexF64}(c0)
     Lc = similar(c)
@@ -165,15 +180,34 @@ function _propagate_feedback(basis::RestrictedBasis, L_base, Ds, drives, c0, ts;
     traces = Dict(name => Vector{ComplexF64}(undef, length(tgrid)) for (name, _) in observables)
     trajectory = save_trajectory ? Vector{Vector{ComplexF64}}() : nothing
 
-    function assemble_live(t, cvec)
+    # :euler/:heun assemble 𝓛(t, c) as a sparse matrix each substep; with all-sparse inputs that refills a
+    # preallocated buffer (see `_AssemblyPlan`) instead of allocating. :rk4 never assembles (matrix-free).
+    plan = order !== :rk4 && _can_plan(L_base, Ds) ? _assembly_plan(L_base, Ds) : nothing
+    bufA = plan === nothing ? nothing : _plan_buffer(plan)
+    bufB = plan === nothing || order !== :heun ? nothing : _plan_buffer(plan)
+    bufC = plan === nothing || order !== :heun ? nothing : _plan_buffer(plan)
+    gains = Vector{Float64}(undef, length(Ds))
+    function assemble_live(t, cvec, buf)
         ctx.c = cvec; ctx.t = t
-        L = L_base
-        for j in eachindex(Ds)
-            gr = real(gain_value(envs[j], t, ctx))   # forced real: Dⱼ preserves trace, a complex gain would break Hermiticity
-            gr == 0 && continue
-            L = L + gr * Ds[j]
+        if plan === nothing
+            L = L_base
+            for j in eachindex(Ds)
+                gr = real(gain_value(envs[j], t, ctx))   # forced real: Dⱼ preserves trace, a complex gain would break Hermiticity
+                gr == 0 && continue
+                L = L + gr * Ds[j]
+            end
+            return L
         end
-        return L
+        for j in eachindex(Ds)
+            gains[j] = real(gain_value(envs[j], t, ctx))
+        end
+        return _assemble!(buf, plan, gains)
+    end
+    if order === :rk4   # conditional stability: warn once when the base generator alone already breaks the RK4 bound
+        gersh = maximum(vec(sum(abs, L_base; dims = 1)))
+        substep * gersh > 2.5 &&
+            @warn "$label: dt = $substep does not resolve the generator (Gershgorin bound $(round(gersh; sigdigits=3)) " *
+                  "1/s): :rk4 is conditionally stable and may go non-finite. Reduce dt, or pass order = :euler." maxlog = 1
     end
 
     function record!(idx)
@@ -183,6 +217,50 @@ function _propagate_feedback(basis::RestrictedBasis, L_base, Ds, drives, c0, ts;
         save_trajectory && push!(trajectory, copy(c))
     end
 
+    # matrix-free right-hand side for :rk4: dc/dt = L_base c + Σ_j g_j(t, c) D_j c, gains read on the stage state
+    # (no sparse assembly, no Krylov: 4 stages x (1 + #drives) matvecs per step)
+    tmpv = similar(c)
+    function rhs!(out, t, cvec)
+        ctx.c = cvec; ctx.t = t
+        mul!(out, L_base, cvec)
+        for j in eachindex(Ds)
+            gr = real(gain_value(envs[j], t, ctx))
+            gr == 0 && continue
+            mul!(out, Ds[j], cvec, gr, true)
+        end
+        return out
+    end
+    k1 = similar(c); k2 = similar(c); k3 = similar(c); k4 = similar(c)
+    function rk4_step!(t, h)
+        rhs!(k1, t, c)
+        @. tmpv = c + (h / 2) * k1; rhs!(k2, t + h / 2, tmpv)
+        @. tmpv = c + (h / 2) * k2; rhs!(k3, t + h / 2, tmpv)
+        @. tmpv = c + h * k3;       rhs!(k4, t + h, tmpv)
+        c = c .+ (h / 6) .* (k1 .+ 2 .* k2 .+ 2 .* k3 .+ k4)
+        ctx.c = c
+        return nothing
+    end
+
+    # multirate: exp(τ L_slow) c by RK4 sub-stepping (L_slow is weak, so a few stages are plenty); the sub-step keeps
+    # τ·ρ(L_slow) <= 0.5 with ρ bounded by the max column abs-sum (Gershgorin)
+    slow_rate = Lslow === nothing ? 0.0 : maximum(vec(sum(abs, Lslow; dims = 1)))
+    s1 = similar(c); s2 = similar(c); s3 = similar(c); s4 = similar(c); stmp = similar(c)
+    function slow_half!(τ)
+        nsl = max(1, ceil(Int, τ * slow_rate / 0.5))
+        hs = τ / nsl
+        for _ in 1:nsl
+            mul!(s1, Lslow, c)
+            @. stmp = c + (hs / 2) * s1; mul!(s2, Lslow, stmp)
+            @. stmp = c + (hs / 2) * s2; mul!(s3, Lslow, stmp)
+            @. stmp = c + hs * s3;       mul!(s4, Lslow, stmp)
+            c = c .+ (hs / 6) .* (s1 .+ 2 .* s2 .+ 2 .* s3 .+ s4)
+        end
+        ctx.c = c
+    end
+    macro_h = Lslow === nothing ? Inf : (slow_dt === nothing ? 10 * substep : float(slow_dt))
+    t_macro = Ref(tgrid[1])                      # start of the current slow macro step
+    Lslow === nothing || slow_half!(macro_h / 2)
+
     function advance!(i, Δt)
         Δt <= 0 && return
         tleft = i == 1 ? 0.0 : tgrid[i-1]
@@ -190,11 +268,29 @@ function _propagate_feedback(basis::RestrictedBasis, L_base, Ds, drives, c0, ts;
         h = Δt / nsub
         t = tleft
         for _ in 1:nsub
-            L = assemble_live(t, c)
+            if order === :rk4
+                rk4_step!(t, h)
+                if Lslow !== nothing && t + h >= t_macro[] + macro_h - 1e-12 * macro_h
+                    slow_half!(macro_h)          # = closing half of this macro step + opening half of the next
+                    t_macro[] += macro_h
+                end
+                all(isfinite, c) || error("$label: :rk4 step went non-finite at t = $t (dt = $h too large for " *
+                                          "the generator's spectral radius; reduce dt)")
+                t += h
+                stats.nsteps += 1
+                stats.nsteps > 10^7 && error("step budget exceeded; check dt/ts")
+                continue
+            end
+            L = assemble_live(t, c, bufA)
             if order === :heun                       # predictor-corrector: 2nd order in the gain's state dependence
                 cpred = _expv_substep(L, c, h, Lc, krylov_m, fb, label)
-                Lp = assemble_live(t + h, cpred)
-                c = _expv_substep((L + Lp) ./ 2, c, h, Lc, krylov_m, fb, label)
+                Lp = assemble_live(t + h, cpred, bufB)
+                if plan === nothing
+                    c = _expv_substep((L + Lp) ./ 2, c, h, Lc, krylov_m, fb, label)
+                else   # identical pattern on all buffers: average at the nzval level, no allocation
+                    nonzeros(bufC) .= (nonzeros(bufA) .+ nonzeros(bufB)) ./ 2
+                    c = _expv_substep(bufC, c, h, Lc, krylov_m, fb, label)
+                end
             else
                 c = _expv_substep(L, c, h, Lc, krylov_m, fb, label)   # :euler = zero-order hold
             end
@@ -221,14 +317,18 @@ end
     propagate(basis, L, c0, ts; observables, dt=nothing, method=:krylov, backend=:cpu, ...) -> NamedTuple
 
 Propagate ρ = Σ c_α P_α under the sparse Liouvillian `L` by fixed-dt Krylov `expv` stepping, evaluating
-each `observables` (`name => PauliDict`) on `ts`. Because 𝓛 is non-normal its eigendecomposition is
+each `observables` (`name => PauliDict` pairs; bare operators are accepted and auto-named `"obs1"`,
+`"obs2"`, ... in order, as is a single pair or operator) on `ts`. Because 𝓛 is non-normal its eigendecomposition is
 unreliable, so the stepper is matrix-free (only the sparse matvec 𝓛·v) and `krylov_m` is held fixed.
 
-`method=:dense` uses the matrix-exp reference ([`propagate_dense`](@ref)); `backend=:gpu` the CUDA path
-([`propagate_gpu`](@ref); `precision`, `device`). `drift_check` adds a per-step trace-drift canary, and
+`method=:dense` uses the matrix-exp reference ([`propagate_dense`](@ref)); `method=:cached` precomputes a
+sparse step propagator `exp(dt·𝓛)` (Taylor scaled-squaring with drop tolerance `cache_droptol`, default
+1e-12) and reuses it across a uniform grid. This is the acquisition fast path: ~10x over per-sample Krylov
+on FID workloads, at a droptol-controlled accuracy (~1e-8 over 2048 steps at the default). `backend=:gpu` is the
+CUDA path ([`propagate_gpu`](@ref); `precision`, `device`). `drift_check` adds a per-step trace-drift canary, and
 `progress` is a per-sample callback (Krylov CPU path) that [`simulate`](@ref) uses for its live log.
 
-`propagate` is also the unified verb: it dispatches on the generator TYPE, a Hamiltonian `PauliDict`
+`propagate` is also the unified verb: it dispatches on the generator type, a Hamiltonian `PauliDict`
 (with `jumps`, `adaptive`), a [`Modulation`](@ref), a `Vector{Segment}`, an SLE `(Ls, W)`, or a
 [`SymmetryBlocks`](@ref), to the matching `propagate_*`. Returns `(; ts, traces, ...)`; fields beyond
 `ts, traces` depend on the generator (see [Public API & Stability](@ref "V1 Public API & Stability")).
@@ -251,7 +351,7 @@ function propagate(basis::RestrictedBasis, L::AbstractMatrix, c0, ts;
                    observables, dt = nothing,
                    save_trajectory = false,
                    drift_check = false, drift_tol = 1e-8,
-                   krylov_m = 30, method = :krylov, backend = :cpu,
+                   krylov_m = 30, method = :krylov, backend = :cpu, cache_droptol = 1e-12,
                    precision = :double, device = nothing, progress = nothing)
     if backend === :gpu
         method === :krylov || error("backend=:gpu is Krylov-only; drop method=:dense")
@@ -266,7 +366,12 @@ function propagate(basis::RestrictedBasis, L::AbstractMatrix, c0, ts;
         return _propagate_dense(basis, L, c0, ts; observables = observables,
                                 save_trajectory = save_trajectory)
     end
-    method === :krylov || error("method must be :krylov or :dense")
+    if method === :cached
+        return _propagate_cached(basis, L, c0, ts; observables = observables,
+                                 save_trajectory = save_trajectory, drift_check = drift_check,
+                                 drift_tol = drift_tol, droptol = cache_droptol)
+    end
+    method === :krylov || error("method must be :krylov, :cached or :dense")
     return _propagate_cpu(basis, _ -> L, c0, ts; observables = observables, dt = dt,   # `_ -> L`: constant generator, interval index ignored
                           save_trajectory = save_trajectory, drift_check = drift_check,
                           drift_tol = drift_tol, krylov_m = krylov_m, label = "propagate",
@@ -335,15 +440,27 @@ function propagate_timedep(basis::RestrictedBasis, L_base, Ds, rate_ts, c0, ts;
         @assert length(r) == length(ts) "each rate series must match length(ts)"
     end
 
-    # 𝓛 held constant over an interval; rate index `k` selects the (left-endpoint) hold value.
+    # 𝓛 held constant over an interval; rate index `k` selects the (left-endpoint) hold value. All-sparse
+    # inputs refill one preallocated buffer per interval (see `_AssemblyPlan`); mixed/dense inputs keep the
+    # allocating chain.
+    planable = _can_plan(L_base, Ds) && all(r -> eltype(r) <: Real, rate_ts)
+    plan = planable ? _assembly_plan(L_base, Ds) : nothing
+    buf = plan === nothing ? nothing : _plan_buffer(plan)
+    g = Vector{Float64}(undef, nch)
     function assemble(k)
-        L = L_base
-        for j in 1:nch
-            r = rate_ts[j][k]
-            r == 0 && continue
-            L = L + r * Ds[j]
+        if plan === nothing
+            L = L_base
+            for j in 1:nch
+                r = rate_ts[j][k]
+                r == 0 && continue
+                L = L + r * Ds[j]
+            end
+            return L
         end
-        return L
+        for j in 1:nch
+            g[j] = rate_ts[j][k]
+        end
+        return _assemble!(buf, plan, g)
     end
     Lat(i) = assemble(max(1, i - 1))   # left-endpoint hold; the i=1 pre-step over [0,ts[1]] reuses the ts[1] rate
 
@@ -456,6 +573,7 @@ propagate_dense(basis::RestrictedBasis, L, c0, ts; observables, save_trajectory 
 # dense matrix-exp engine behind `propagate(...; method=:dense)` / `propagate_dense`
 function _propagate_dense(basis::RestrictedBasis, L, c0, ts;
                           observables, save_trajectory = false)
+    observables = _obs_pairs(observables)
     tgrid = collect(float.(ts))
     n = length(tgrid)
     @assert n >= 1
@@ -489,14 +607,114 @@ function _propagate_dense(basis::RestrictedBasis, L, c0, ts;
     return (ts = tgrid, traces = traces, drift = 0.0, trajectory = trajectory)
 end
 
-"""
-    steady_state(basis, L; trace = 1.0) -> Vector{ComplexF64}
+# Sparse step-propagator P = exp(dt·L) via Taylor scaled-squaring with a drop tolerance between squarings
+# (the Spinach evolution idiom). For small dt, P inherits most of L's sparsity, so a uniform acquisition
+# grid costs one sparse matvec per sample instead of a fresh Krylov subspace (~10x on FID workloads).
+# `droptol` is relative to the propagator's unit diagonal; dropped mass compounds over the run, so the
+# default 1e-12 keeps whole-FID errors near 1e-8 (measured on a 12-spin J-chain, 2048 steps).
+function _sparse_step_exp(L::SparseMatrixCSC, dt; droptol = 1e-12, maxnorm = 0.05)
+    n = size(L, 1)
+    nrm = maximum(sum(abs, L; dims = 1)) * dt
+    s = max(0, ceil(Int, log2(max(nrm, 1e-300) / maxnorm)))     # squarings to bring ||dt·L||/2^s under maxnorm
+    A = L .* (dt / 2^s)
+    P = sparse((1.0 + 0im) * I, n, n)
+    T = sparse((1.0 + 0im) * I, n, n)
+    for k in 1:16                                                # Taylor to machine precision at ||A|| <= maxnorm
+        T = droptol!((T * A) ./ k, droptol)
+        P = P + T
+        (nnz(T) == 0 || maximum(abs, nonzeros(T)) < 1e-17) && break
+    end
+    droptol!(P, droptol)
+    for _ in 1:s
+        P = droptol!(P * P, droptol)
+    end
+    return P
+end
 
-The stationary state `ρ_ss` of the Lindbladian `L` (`L c = 0`), found directly: replace the identity row of
-`L` with the trace functional `Tr(ρ) = 2^N c_id` and solve the resulting nonsingular sparse system for
-`Tr(ρ) = trace`. A linear solve, not an eigendecomposition, so `L`'s non-normality is irrelevant. Assumes a
-unique fixed point (ergodic dissipator); a non-ergodic `L` has a higher-dimensional kernel, so the solve
-returns only one member and a large residual `‖L ρ_ss‖` triggers a warning.
+# `propagate(...; method = :cached)`: precompute the sparse step propagator once and reuse it across a
+# uniform grid. The acquisition fast path; matches :krylov to the accumulated drop tolerance.
+function _propagate_cached(basis::RestrictedBasis, L, c0, ts;
+                           observables, save_trajectory = false,
+                           drift_check = false, drift_tol = 1e-8, droptol = 1e-12)
+    observables = _obs_pairs(observables)
+    L isa SparseMatrixCSC || throw(ArgumentError("method = :cached needs a sparse L (got $(typeof(L))); use :krylov or :dense"))
+    tgrid = collect(float.(ts))
+    n = length(tgrid)
+    @assert n >= 1
+    gaps = diff(tgrid)
+    dt = isempty(gaps) ? tgrid[1] : gaps[1]
+    all(abs.(gaps .- dt) .< 1e-9 * max(dt, 1)) ||
+        throw(ArgumentError("method = :cached needs a uniform ts grid (constant dt); use :krylov"))
+    dt > 0 || throw(ArgumentError("method = :cached needs a positive step"))
+    abs(tgrid[1] / dt - round(tgrid[1] / dt)) < 1e-9 ||
+        throw(ArgumentError("method = :cached needs ts[1] to sit on the dt grid (got ts[1] = $(tgrid[1]), dt = $dt)"))
+    idI = lookup(basis, identity_label(basis))
+    traces = Dict(name => Vector{ComplexF64}(undef, n) for (name, _) in observables)
+    trajectory = save_trajectory ? Vector{Vector{ComplexF64}}() : nothing
+    maxdrift = Ref(0.0); first_violation = Ref(0)
+
+    P = _sparse_step_exp(L, dt; droptol = droptol)
+    c = Vector{ComplexF64}(c0)
+    tmp = similar(c)
+    if tgrid[1] > 0                     # lead-in to the first sample: tgrid[1] is a multiple of dt (uniform grid)
+        for _ in 1:round(Int, tgrid[1] / dt)
+            mul!(tmp, P, c); c, tmp = tmp, c
+        end
+    end
+    for i in 1:n
+        if i > 1
+            mul!(tmp, P, c); c, tmp = tmp, c
+        end
+        for (name, op) in observables
+            traces[name][i] = expect(basis, c, op)
+        end
+        save_trajectory && push!(trajectory, copy(c))
+        if drift_check
+            d = abs(real(c[idI]) * hilbert_dim(basis) - 1)
+            d > maxdrift[] && (maxdrift[] = d)
+            first_violation[] == 0 && d > drift_tol && (first_violation[] = i)
+        end
+    end
+    drift_check &&
+        @info "propagate(:cached) drift" maxdrift = maxdrift[] first_violation_step = first_violation[]
+    return (ts = tgrid, traces = traces, drift = maxdrift[], trajectory = trajectory)
+end
+
+# `steady_state` `:auto` cutover dimension: direct sparse LU below, GMRES above. This is a conservative
+# MEMORY guard. Direct LU is faster than cold GMRES at every dimension measured (e.g. dim 44k: LU
+# 0.5 s / 0.24 GB vs cold GMRES ~200 s), so `:auto` stays on LU well past the common RASER sizes. The
+# cutover exists only because LU fill-in scales superlinearly with nnz(𝓛), so an unusually dense generator
+# can still exceed memory at large dim. The threshold was 10_000 when the assembly carried ~1e-17
+# cancellation residue (~90 nnz/row, 50 GB at dim 2e4); the v1.0.0 memory-lean build dropped nnz 5-14x
+# (that same system is now ~10 nnz/row), which moved the wall far out and raised the threshold to 50_000.
+const STEADY_STATE_DIRECT_MAX = 50_000
+
+"""
+    steady_state(basis, L; trace = 1.0, method = :auto, tol = 1e-10, maxiter = 200,
+                 krylovdim = 100, x0 = nothing) -> Vector{ComplexF64}
+
+The stationary state `ρ_ss` of the Lindbladian `L` (`L c = 0`): replace the identity row of `L` with the
+trace functional `Tr(ρ) = 2^N c_id` and solve the resulting nonsingular sparse system for `Tr(ρ) = trace`.
+The solve is a linear system, so `L`'s strong non-normality (which makes its eigenvalues numerically
+unreliable) does not enter. Assumes a unique fixed point (ergodic dissipator); a non-ergodic `L` has a
+higher-dimensional kernel, so the solve returns only one member and a large residual `‖L ρ_ss‖` triggers a
+warning.
+
+`method` picks the solver:
+- `:direct`: sparse LU `A \\ b`. Machine-precise, and the fast default: on the structured (few-nonzeros-
+  per-row) generators this package builds, it beats cold GMRES at every size measured and stays sub-GB well
+  past dim 4 x 10^4. Its fill-in scales superlinearly with `nnz(L)`, so an unusually dense generator can run
+  out of memory at large dim, which is the only reason to leave it.
+- `:iterative`: matrix-free restarted GMRES (`KrylovKit.linsolve`) on the same trace-pinned system, memory
+  O(`krylovdim` · dim). Use it two ways: as the memory fallback above the direct cutover, or, for its real
+  payoff, warm-started via `x0` across a parameter sweep, seeding each point from the previous solution to
+  beat the critical slowing where the Liouvillian gap closes. Cold (unseeded) GMRES on these ill-conditioned
+  non-normal systems converges slowly and is usually far slower than `:direct`; prefer `x0`. `tol` is the
+  relative residual target and `maxiter` the number of restarts. Deliberately unpreconditioned, like the
+  direct branch; on non-convergence it warns and returns the best iterate (try `x0`, a larger `krylovdim`,
+  or `:direct`).
+- `:auto` (default): `:direct` up to dim 50_000 (`STEADY_STATE_DIRECT_MAX`, a conservative memory guard),
+  `:iterative` above. Pass `method = :direct` explicitly to push past the cutover when memory allows.
 
 # Examples
 ```jldoctest
@@ -506,9 +724,18 @@ julia> L = build_liouvillian(basis, PauliDict(); jumps = thermal_relaxation(1, 1
 
 julia> round(2 * real(expect(basis, steady_state(basis, L), spin_op(1, 1, 3))); digits = 4)   # ⟨σz⟩_ss = p_eq
 0.4
+
+julia> c_it = steady_state(basis, L; method = :iterative);
+
+julia> round(2 * real(expect(basis, c_it, spin_op(1, 1, 3))); digits = 4)
+0.4
 ```
 """
-function steady_state(basis::RestrictedBasis, L; trace = 1.0)
+function steady_state(basis::RestrictedBasis, L; trace = 1.0, method::Symbol = :auto,
+                      tol::Real = 1e-10, maxiter::Integer = 200, krylovdim::Integer = 100,
+                      x0::Union{Nothing,AbstractVector} = nothing)
+    method in (:auto, :direct, :iterative) ||
+        throw(ArgumentError("method must be :auto, :direct or :iterative (got :$method)"))
     id = lookup(basis, identity_label(basis))
     id == 0 && error("identity missing from basis: steady_state needs the grade-0 element (not an odd-parity / weight!=0 sector)")
     A = copy(L)
@@ -516,10 +743,25 @@ function steady_state(basis::RestrictedBasis, L; trace = 1.0)
     A[id, id] = hilbert_dim(basis)     # trace functional: D c_id = trace
     b = zeros(ComplexF64, size(L, 1))
     b[id] = trace
-    # Unpreconditioned sparse LU, deliberately. A is ill-conditioned (cond ~ 1e11 at tesla field: electron-GHz
-    # vs nuclear-Hz rates), but the steady state and trace RHS live in A's well-conditioned range, so LU stays
-    # machine-precise. Do NOT add Ruiz equilibration. It degrades this solve; the residual below is the check.
-    c = A \ b
+    meth = method === :auto ? (size(L, 1) <= STEADY_STATE_DIRECT_MAX ? :direct : :iterative) : method
+    local c
+    if meth === :direct
+        # Unpreconditioned sparse LU, deliberately. A is ill-conditioned (cond ~ 1e11 at tesla field: electron-GHz
+        # vs nuclear-Hz rates), but the steady state and trace RHS live in A's well-conditioned range, so LU stays
+        # machine-precise. Do NOT add Ruiz equilibration. It degrades this solve; the residual below is the check.
+        c = A \ b
+    else
+        x0v = x0 === nothing ?
+              (z = zeros(ComplexF64, size(L, 1)); z[id] = ComplexF64(trace) / hilbert_dim(basis); z) :
+              Vector{ComplexF64}(x0)   # default seed = trace-consistent maximally mixed state
+        c, info = KrylovKit.linsolve(A, b, x0v; krylovdim = Int(krylovdim), maxiter = Int(maxiter),
+                                     atol = tol * norm(b), rtol = 0)
+        info.converged >= 1 ||
+            @warn "steady_state: GMRES did not reach tol = $tol in $maxiter restarts (residual " *
+                  "$(info.normres)); returning the best iterate. Near a lasing/instability threshold the " *
+                  "Liouvillian gap closes and convergence critically slows - warm-start via x0, raise " *
+                  "krylovdim, or use method = :direct." maxlog = 1
+    end
     scale = maximum(abs, L isa SparseMatrixCSC ? nonzeros(L) : L)   # avoid copying an already-sparse L
     rel = iszero(scale) ? norm(L * c) : norm(L * c) / (scale * norm(c))
     rel > 1e-6 && @warn "steady_state: large residual (relative $rel); L may have a non-unique fixed point" maxlog = 1
@@ -570,6 +812,10 @@ transferred-polarization profile (a SABRE or level-anti-crossing field sweep), o
 quantity. `make_L` carries the whole field-dependence, so a `J`-coupled drift with a field-dependent Zeeman is
 built per point, and the sweep is spin-agnostic.
 
+Independent points run across Julia threads when available (`threaded` defaults to `Threads.nthreads() > 1`),
+with results identical to the serial run. Each concurrent point holds its own factorization, so peak memory
+multiplies; pass `threaded = false` to serialize, and keep `make_L`/`readout` free of shared mutable state.
+
 # Examples
 ```jldoctest
 julia> b = restricted_basis(1, 1); Iz = spin_op(1, 1, 3);
@@ -582,9 +828,14 @@ julia> (s.fields, round.(s.values; digits = 4))        # relaxes to the -z groun
 ([1.0, 2.0], [-0.5, -0.5])
 ```
 """
-function sweep_field(basis::RestrictedBasis, fields, make_L, readout)
-    values = [readout(basis, make_L(B)) for B in fields]
-    return (; fields = collect(fields), values = values)
+function sweep_field(basis::RestrictedBasis, fields, make_L, readout;
+                     threaded::Bool = Threads.nthreads() > 1)
+    fl = collect(fields)
+    if !threaded || length(fl) < 2
+        return (; fields = fl, values = [readout(basis, make_L(B)) for B in fl])
+    end
+    tasks = [Threads.@spawn readout(basis, make_L(B)) for B in fl]   # index-ordered -> deterministic
+    return (; fields = fl, values = [fetch(t) for t in tasks])
 end
 
 """
@@ -611,8 +862,10 @@ julia> (r.fields, round.(r.rates; digits = 4))        # ⟨Iz⟩ decays at 2Γ
 ([1.0, 2.0], [2.0, 4.0])
 ```
 """
-function rate_vs_field(basis::RestrictedBasis, fields, make_L, c0::AbstractVector, obs; relative = true)
-    s = sweep_field(basis, fields, make_L, (bb, L) -> initial_rate(bb, L, c0, obs; relative = relative))
+function rate_vs_field(basis::RestrictedBasis, fields, make_L, c0::AbstractVector, obs;
+                       relative = true, threaded::Bool = Threads.nthreads() > 1)
+    s = sweep_field(basis, fields, make_L, (bb, L) -> initial_rate(bb, L, c0, obs; relative = relative);
+                    threaded = threaded)
     return (; fields = s.fields, rates = s.values)
 end
 
@@ -637,8 +890,8 @@ julia> (r.fields, round.(r.rates; digits = 4))
 ```
 """
 function rate_vs_field(basis::RestrictedBasis, fields, H, make_jumps, c0::AbstractVector, obs;
-                       relative = true, kwargs...)
+                       relative = true, threaded::Bool = Threads.nthreads() > 1, kwargs...)
     return rate_vs_field(basis, fields,
                          B -> build_liouvillian(basis, H; jumps = make_jumps(B), kwargs...),
-                         c0, obs; relative = relative)
+                         c0, obs; relative = relative, threaded = threaded)
 end

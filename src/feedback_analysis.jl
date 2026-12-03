@@ -4,7 +4,7 @@ using LinearAlgebra: eigvals, norm
 
 # Constant pieces of the live generator (as in propagate_modulation).
 function _feedback_pieces(basis::RestrictedBasis, mod::Modulation)
-    L_base = build_liouvillian(basis, mod.Hdrift; jumps = mod.jumps, check_sector = false)   # drift 𝓛_0
+    L_base = _drift_super(basis, mod.Hdrift; jumps = mod.jumps, check_sector = false)   # drift 𝓛_0 (spin super / spin-boson moment gen)
     Ds = [_lower_drive(basis, d) for d in mod.drives]                                         # cached unit-strength Dⱼ
     return L_base, Ds
 end
@@ -24,10 +24,6 @@ end
 
 """
     linearize(mod, basis, c0; t = 0.0, h = 1e-6) -> Matrix{ComplexF64}
-
-!!! warning "Experimental"
-    Nonlinear-feedback analysis; correct on the Hermitian (real-coefficient Pauli) case and dense, so a
-    small-system tool. The API may still change. See [Public API & stability](@ref "V1 Public API & Stability").
 
 Effective linear Liouvillian of a state-dependent [`modulation`](@ref) at the state `c0`: the Jacobian
 ``\\mathcal{L}_{\\mathrm{eff}} = \\partial[\\mathcal{L}(c)c]/\\partial c`` of the closed-loop drift, by central
@@ -66,10 +62,6 @@ end
 
 """
     fixed_point(mod, basis, c0; t = 0.0, trace = 1.0, tol = 1e-10, maxiter = 50, h = 1e-6) -> Vector{ComplexF64}
-
-!!! warning "Experimental"
-    Nonlinear-feedback analysis; correct on the Hermitian (real-coefficient Pauli) case and dense, so a
-    small-system tool. The API may still change. See [Public API & stability](@ref "V1 Public API & Stability").
 
 Self-consistent steady state of a state-dependent [`modulation`](@ref): a root of the closed-loop drift
 ``\\mathcal{L}(c^{*})c^{*} = 0`` at fixed trace, by Newton iteration from the seed `c0`. Unlike
@@ -116,10 +108,6 @@ end
 
 """
     feedback_threshold(build_mod, ps, basis, c0; t = 0.0, kwargs...) -> (; ps, lambda, threshold)
-
-!!! warning "Experimental"
-    Nonlinear-feedback analysis; correct on the Hermitian (real-coefficient Pauli) case and dense, so a
-    small-system tool. The API may still change. See [Public API & stability](@ref "V1 Public API & Stability").
 
 Locate the instability threshold of a state-dependent [`modulation`](@ref) as a control parameter varies.
 `build_mod(p)` returns the [`modulation`](@ref) at parameter `p` over the sorted sweep `ps`; at each `p` the

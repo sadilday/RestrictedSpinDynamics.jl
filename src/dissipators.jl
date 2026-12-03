@@ -47,8 +47,13 @@ dephasing(N::Int, spins, rate) = [(spin_op(N, s, 3), float(rate)) for s in spins
 Longitudinal (T1) relaxation toward a finite-temperature thermal state: a detailed-balance σ⁻/σ⁺ pair on
 each of `spins` with `Γ↓ = rate·(1 − p_eq)/2` (toward −z) and `Γ↑ = rate·(1 + p_eq)/2` (toward +z), giving
 `⟨σz⟩_ss = p_eq` at total rate `rate = 1/T1`. `p_eq = 0` (default) relaxes to the maximally-mixed state.
-Note the Zeeman convention `H = +2π ν Iz` puts the ground state at −z, so positive-temperature equilibrium
-has `p_eq < 0`.
+
+Sign convention: [`zeeman`](@ref) is sign-neutral (`Σ 2π ν Iz` with the signed frequencies you pass), so the
+sign of a positive-temperature `p_eq` follows the sign of those frequencies. In the NMR convention
+(`ω₀ = −γB₀`; for γ > 0 pass the Larmor offsets negated) the ground state is +z and thermal equilibrium has
+`p_eq > 0`; this is also the stable state of the collective `D[S⁺]` radiation damping and of the RASER
+self-drive recipe, so an inverted population (`p_eq < 0`, the lower hemisphere) is the one that lases. With
+positive frequencies the ground state is −z and every one of these signs flips.
 
 # Examples
 ```jldoctest
@@ -65,6 +70,55 @@ function thermal_relaxation(N::Int, spins, rate; p_eq = 0.0)
     gd > 0 && append!(jumps, decay(N, spins, gd))
     gu > 0 && append!(jumps, pump(N, spins, gu))
     return jumps
+end
+
+"""
+    korringa_relaxation(N, spins, κ; T = 1.0, p_eq = 0.0, secular = true) -> Vector{(PauliDict, Float64)}
+
+Korringa relaxation of nuclear `spins` by a conduction-electron Fermi sea (hyperfine `A·I·S_e`). The electron
+bath is fast and couples through a bilinear (even-parity) spin density, so it obeys bosonic statistics and the
+channel is Markovian with the defining **Korringa rate law** `Γ1 = κ·T`, linear in temperature (`1/T1 ∝ T`, so
+`T1·T` is constant): a detailed-balance `σ∓` pair toward `⟨σz⟩ = p_eq` (this is [`thermal_relaxation`](@ref) at
+rate `Γ1`), plus, when `secular`, a `σz` pure-dephasing channel at the same `κ·T` scaling (the longitudinal
+`⟨S_e^z S_e^z⟩` contribution, in the isotropic-contact convention `Γφ = Γ1`). `κ` is the Korringa coefficient
+`1/(T1·T)`. The coherent companion (the static electron-polarization frequency shift) is [`knight`](@ref).
+For a structured or slow electron bath use the non-Markovian [`electron_bath`](@ref) with HEOM instead.
+
+# Examples
+```jldoctest
+julia> length(korringa_relaxation(1, 1:1, 2.0; T = 1.5))   # σ⁻, σ⁺, and the secular σz
+3
+```
+"""
+function korringa_relaxation(N::Int, spins, κ; T = 1.0, p_eq = 0.0, secular::Bool = true)
+    Γ1 = float(κ) * float(T)
+    jumps = thermal_relaxation(N, spins, Γ1; p_eq = p_eq)
+    secular && Γ1 > 0 && append!(jumps, dephasing(N, spins, Γ1))
+    return jumps
+end
+
+"""
+    korringa_operators(N, spins; secular = true) -> Vector{PauliDict}
+
+The bare Lindblad operators of the Korringa channel on `spins`: the transverse `I⁻`/`I⁺` spin-flip operators
+(the T1 channel), and, when `secular`, the longitudinal `Iz` (the T2 secular contribution). The operator-list
+companion of [`korringa_relaxation`](@ref) (which attaches the `Γ = κ·T` detailed-balance rates), for feeding
+the Redfield / Kossakowski path or building a custom-rate electron-bath channel. The coherent companion is
+[`knight`](@ref).
+
+# Examples
+```jldoctest
+julia> length(korringa_operators(1, 1:1))   # I⁻, I⁺, and the secular Iz
+3
+```
+"""
+function korringa_operators(N::Int, spins; secular::Bool = true)
+    ops = PauliDict[]
+    for s in spins
+        push!(ops, spin_pm(N, s, -1), spin_pm(N, s, +1))
+        secular && push!(ops, spin_op(N, s, 3))
+    end
+    return ops
 end
 
 # higher-spin (spin > 1/2) dissipative channels: the same I_∓ / I_z jumps in the tensor representation.
@@ -129,6 +183,84 @@ function singlet_refresh(N::Int, i::Int, j::Int, rate)
         push!(jumps, (_pair_op(N, i, j, L), float(rate)))
     end
     return jumps
+end
+
+"""
+    reset_super(basis, sites, ρ_target) -> SparseMatrixCSC{ComplexF64}
+
+Unit-rate superoperator of the reset (flow-replacement) channel `D(ρ) = ρ_target ⊗ Tr_sites(ρ) − ρ` on the
+coefficient vector of a Pauli `basis`: the spins at `sites` are replaced by a fresh copy in the dense state
+`ρ_target` (`2^k × 2^k`, trace 1, in the [`dense_operator`](@ref) ordering of `k = length(sites)` spins), everything
+else untouched. Pass it to [`drive`](@ref) with a rate envelope.
+
+It is the same generator as the Lindblad jump expansion `Σ_{k,j} w_k D[|e_k><j|]` over the target's eigenstates, but
+assembled directly from the algebra (strings non-identity on `sites` decay at rate 1; strings identity on `sites`
+feed `2^k · coeff(ρ_target)` into the matching strings), so it never materializes the `4^k`-jump expansion: no
+cancellation residue, and memory/time linear in the basis size. Projected onto the basis like every generator here.
+Symmetry-adapted bases are supported when the channel is invariant: `sites` a union of whole symmetry classes
+([`SpinClasses`](@ref)) or all sites ([`PointGroup`](@ref)), and `ρ_target` invariant under the group (checked on
+its Pauli coefficients); the target then coalesces onto the orbit rows exactly as [`build_liouvillian`](@ref) does.
+
+# Examples
+```jldoctest
+julia> b = restricted_basis(2, 2); ρ = ComplexF64[1 0 0 0; 0 0 0 0; 0 0 0 0; 0 0 0 0];   # reset both spins to |↑↑>
+
+julia> c = steady_state(b, reset_super(b, (1, 2), ρ));
+
+julia> round(real(expect(b, c, spin_op(2, 1, 3))); digits = 6)   # <Iz> of spin 1 relaxes to +1/2
+0.5
+```
+"""
+function reset_super(basis::RestrictedBasis{<:AbstractIndex,PauliLabel}, sites, ρ_target::AbstractMatrix)
+    st = collect(Int, sites); k = length(st)
+    if basis.sym !== nothing
+        sym = basis.sym
+        ok = sym isa SpinClasses ? all(c -> issubset(c, st) || isdisjoint(c, st), sym.classes) : sort(st) == collect(1:basis.N)
+        ok || throw(ArgumentError("reset_super: `sites` must be invariant under the basis symmetry (whole classes, or all sites)"))
+    end
+    size(ρ_target) == (2^k, 2^k) || throw(ArgumentError("reset_super: ρ_target must be $(2^k)×$(2^k) for $k sites"))
+    # target coefficients d_S = tr(σ_S' ρ) / 2^k over the non-identity strings S of the k sites
+    targets = Tuple{Vector{Int},ComplexF64}[]
+    for code in 1:(4^k - 1)
+        ops = [(code ÷ 4^(j - 1)) % 4 for j in 1:k]
+        lab = PAULI_ID
+        for j in 1:k; lab = setsite(lab, j, ops[j]); end
+        σ = Matrix(dense_operator(PauliDict(lab => 1.0 + 0im), k))
+        d = dot(σ, ρ_target) / 2^k                                     # = tr(σ' ρ), without the k-site matmul
+        abs(d) > 1e-14 && push!(targets, (ops, d))
+    end
+    if basis.sym !== nothing                                              # ρ_target must be G-invariant
+        full(ops) = (Q = PAULI_ID; for j in 1:k; Q = setsite(Q, st[j], ops[j]); end; Q)
+        dict = Dict(full(ops) => d for (ops, d) in targets)
+        orbits = Dict{eltype(keys(dict)),Vector{ComplexF64}}()   # rep => coefficients of its members (χ-corrected)
+        for (Q, d) in dict
+            rep, χ = canon(basis.sym, Q)
+            push!(get!(orbits, rep, ComplexF64[]), d * conj(χ))
+        end
+        # every orbit member equal; members dropped by the 1e-14 cut count as 0, so an orbit sitting at the cut
+        # (some members just above it, some just below) is invariant iff all present members are ~0 too
+        for (rep, vs) in orbits
+            full_orbit = length(vs) == round(Int, orbit_size(basis.sym, rep))
+            (full_orbit ? all(v -> abs(v - vs[1]) <= 1e-10 * max(1.0, abs(vs[1])), vs) :
+                          all(v -> abs(v) <= 1e-10, vs)) ||
+                throw(ArgumentError("reset_super: ρ_target is not invariant under the basis symmetry"))
+        end
+    end
+    n = length(basis); I = Int[]; J = Int[]; V = ComplexF64[]
+    for (α, P) in enumerate(basis.labels)
+        if any(getsite(P, s) != 0 for s in st)
+            push!(I, α); push!(J, α); push!(V, -1.0 + 0im)           # Tr_sites(σ_P) = 0: pure decay
+        else
+            for (ops, d) in targets                                     # identity on sites: feed the target
+                Q = P
+                for j in 1:k; Q = setsite(Q, st[j], ops[j]); end
+                γ, χ = lookup_sym(basis, Q)                              # orbit row + character (1 when unsymmetrized)
+                γ == 0 && continue                                       # projected (grade / sector / clusters)
+                push!(I, γ); push!(J, α); push!(V, 2^k * d * χ)
+            end
+        end
+    end
+    return sparse(I, J, V, n, n)
 end
 
 """
@@ -305,6 +437,16 @@ Assemble a Kossakowski (rate) matrix `C[j,k] = Jω · a_j a_k ρ_jk` from per-me
 (a a') ∘ ρ` is a Hadamard product of two PSD matrices (Schur product theorem), it is PSD by construction
 whenever `ρ` is a valid correlation matrix, so it feeds [`dissipators_from_kossakowski`](@ref) directly.
 
+!!! note "Single-frequency-manifold constructor"
+    One scalar `Jω` is applied to every entry, so this is correct only when all the operators the matrix
+    will multiply share the same Bohr frequency `ω` (`[H₀, Aⱼ] = ω Aⱼ`, same `ω` for every `j`); then the
+    cross-correlations `ρ_jk` are the secular same-frequency terms and `Jω = J(ω)` for that manifold. It
+    does not resolve a spectral density across frequencies: for operators spanning several Bohr frequencies,
+    partition them by manifold and call this once per manifold with that manifold's `J(ω)`, or use the
+    frequency-resolved eigenbasis route [`redfield_jumps`](@ref), which builds each Bohr-frequency block
+    (including the `ω = 0` secular manifold) with its own `J`. Passing one `Jω` for a mixed-frequency set
+    silently mixes frequencies.
+
 # Examples
 ```jldoctest
 julia> kossakowski_matrix([2.0, 3.0], [1.0 0.5; 0.5 1.0], 0.1)[1, 2] ≈ 0.3   # a1 a2 ρ12 Jω = 2·3·0.5·0.1
@@ -336,5 +478,10 @@ julia> length(dissipator(decay(4, 1:4, 1.0), dephasing(4, 1:4, 0.5)))   # T1 + d
 dissipator(channels...) = reduce(vcat, channels; init = Tuple{PauliDict,Float64}[])
 
 "Compose higher-spin dissipative channels into the tensor jump list; twin of `dissipator(::PauliDict channels...)`."
-dissipator(channels::Vector{Tuple{TensorDict{B},Float64}}...) where {B} =
-    reduce(vcat, channels; init = Tuple{TensorDict{B},Float64}[])
+dissipator(c::Vector{Tuple{TensorDict{B},Float64}}, cs::Vector{Tuple{TensorDict{B},Float64}}...) where {B} =
+    reduce(vcat, (c, cs...))   # leading channel binds B; the empty case falls through to dissipator(channels...)
+
+# NOTE: the dense-Fock keyword dissipator `dissipator(s::FockSpinSpace; coil_loss, ...)` was removed in the
+# v1.0.0 idiom pass. The exact-Fock engine now renders symbolic jumps, so the single dissipative builder is
+# `boson_relaxation` / `spinboson_relaxation` (cavity_loss, thermal, ...), fed straight to
+# `steady_state(s, H, jumps)` / `propagate(s, H, jumps, ...)` with symbolic `H`.

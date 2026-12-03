@@ -66,12 +66,28 @@ struct GaussianPrior
 end
 
 """
+    GaussianPrior(mean; sd) -> GaussianPrior
+
+Independent per-parameter Gaussian prior from standard deviations: diagonal precision `1 ./ sd.^2`. For a
+log-normal prior on a positive parameter fitted with `transform = :log` in [`fit_residual`](@ref), note the prior
+is applied in θ (not log θ) coordinates, so give a `sd` that is small relative to `mean`, or use a broad one.
+"""
+GaussianPrior(mean; sd) = GaussianPrior(mean, Matrix(Diagonal(1 ./ (Float64[float(s) for s in sd]) .^ 2)))
+
+"""
     info_prior(η, Λ) -> GaussianPrior
 
 Build a [`GaussianPrior`](@ref) from information-form coordinates: mean `Λ⁻¹η`, precision `Λ`. Seeds the
 recursive [`moving_horizon`](@ref) arrival cost, which is carried in `(η, Λ)` form.
 """
-info_prior(η, Λ) = GaussianPrior(Symmetric(Matrix(Λ)) \ Float64.(collect(η)), Matrix{Float64}(Λ))
+function info_prior(η, Λ)
+    Λm = Symmetric(Matrix(Float64.(Λ))); ηv = Float64.(collect(η))
+    C = cholesky(Λm; check = false)
+    issuccess(C) && return GaussianPrior(C \ ηv, Matrix{Float64}(Λ))         # fast path: Λ positive-definite
+    F = eigen(Λm); tol = 1e-12 * max(maximum(F.values; init = 0.0), eps())   # singular/flat Λ: eigen
+    λinv = [l > tol ? 1 / l : 0.0 for l in F.values]                         # pseudo-inverse -> min-norm mean
+    return GaussianPrior(F.vectors * (λinv .* (F.vectors' * ηv)), Matrix{Float64}(Λ))  # (0 on the null space)
+end
 
 # coerce a (mean, precision) tuple to a GaussianPrior (convenience; nothing and GaussianPrior pass through)
 _as_prior(::Nothing) = nothing

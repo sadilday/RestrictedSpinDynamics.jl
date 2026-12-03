@@ -37,9 +37,10 @@ xy
 dipolar
 csa
 drive_field
+knight
 ```
 
-For spin ``\ge 1`` sites, each term above (except [`csa`](@ref)) also accepts a trailing `radix` argument and
+For spin ``\ge 1`` sites, each term above also accepts a trailing `radix` argument and
 returns a [`TensorDict`](@ref) for a [`spin_tensor_basis`](@ref). The electric-quadrupole coupling
 [`quadrupole`](@ref) / [`quadrupole_hamiltonian`](@ref) is a higher-spin-only coherent term (`d >= 3`, no
 spin-1/2 analogue); the [Higher-Spin](@ref) guide has the worked usage.

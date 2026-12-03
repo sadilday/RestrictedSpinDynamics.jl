@@ -40,6 +40,9 @@ already attached by `fit(...; uncertainty = true)`.
 """
 function uncertainty(result; jac::Symbol = :forward, prior = nothing)
     m = result.meta
+    # black-box residual fits (fit_residual / cmaes on a residual vector): Laplace posterior by batched finite
+    # differences in θ coordinates, JᵀJ/s² + Λ_prior (see blackbox.jl)
+    hasproperty(m, :kind) && m.kind === :residual && return _residual_uncertainty(result)
     if hasproperty(m, :basis) && !isempty(result.terms)
         return _structural_uncertainty(m.basis, m.conds, result.terms, result.params;
                                        σ = result.sigma, jac = jac, prior = _as_prior(prior))

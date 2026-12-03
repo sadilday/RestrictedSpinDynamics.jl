@@ -1,6 +1,6 @@
 # Pauli, Ladder & Tensor Algebra
 
-The low-level string algebra the whole engine is built on. Three tableau encodings of an N-spin operator
+Three tableau encodings of an N-spin operator
 share one dict-based machinery: the Pauli representation, whose product stays a single string and keeps the
 Liouvillian sparse; the ladder representation, which resolves definite coherence-order (weight) sectors at the
 cost of products that fan out into sums; and the spherical-tensor representation for spin > 1/2 sites, whose
@@ -82,6 +82,55 @@ Pages = ["spin_tensor.jl"]
 Private = false
 ```
 
+
+## Bosonic and Mixed Spin-Boson Strings
+
+A fourth representation adds a harmonic mode (a cavity or coil field) to the spin engine. A single mode is
+written in normal-ordered monomials ``a^{\dagger m} a^n`` ([`BosonLabel`](@ref)); a product of two monomials is
+a *sum*, because ``a\,a^\dagger = a^\dagger a + 1`` contracts and lowers the grade by two, so [`boson_mult`](@ref)
+accumulates into a [`BosonDict`](@ref). The grade is the total ladder count ``m + n`` ([`bgrade`](@ref)) and the
+weight is the net photon number ``m - n`` ([`bweight`](@ref)); the packed encoding carries up to eight modes.
+[`displace`](@ref) applies the normal-ordered change of variables ``a \to a + \alpha`` for the displaced
+(mean-field) frame. A [`SpinBosonLabel`](@ref) pairs a spin ladder string with a boson monomial; the two factors
+commute, so [`spinboson_mult`](@ref) is `ladder_mult` ``\times`` `boson_mult` and [`sbweight`](@ref) is the net photon
+number plus the net spin raising. These strings carry the Tavis-Cummings / Dicke models and the grade-truncated
+moment hierarchy (the generators and moment readouts, [`boson_moment_generator`](@ref),
+[`spinboson_moment_generator`](@ref), [`moment_expect`](@ref), and [`normal_modes`](@ref), are on the
+[Liouvillian & Leakage](@ref) page; the exact dense twin is the [Exact-Fock Engine](@ref)).
+
+### Bosonic Strings
+
+```@autodocs
+Modules = [RestrictedSpinDynamics]
+Pages = ["basis/boson.jl"]
+Private = false
+```
+
+### Mixed Spin-Boson Strings
+
+```@autodocs
+Modules = [RestrictedSpinDynamics]
+Pages = ["basis/spinboson.jl"]
+Private = false
+```
+
+## Fermionic Strings (Jordan-Wigner)
+
+A fermionic monomial is normal-ordered ``\prod_{i} c^{\dagger}_i \prod_{j} c_j`` ([`FermionLabel`](@ref)),
+packed as two site occupation masks, the symplectic twin of a [`PauliLabel`](@ref) with Pauli exclusion
+(``c^{\dagger}c^{\dagger}=0``) built in. The product [`fermion_mult`](@ref) anticommutes, carrying
+Jordan-Wigner signs and the contraction ``c_i c^{\dagger}_i = 1 - c^{\dagger}_i c_i``. The bridge to the spin
+engine is [`jordan_wigner`](@ref): ``c_j = (\prod_{k<j} Z_k)\,\sigma^-_j`` maps a `FermionDict` to a
+[`PauliDict`](@ref), after which the whole grade-truncated machinery ([`hamiltonian`](@ref),
+[`build_liouvillian`](@ref), [`propagate`](@ref)) runs a lattice-fermion model (tight-binding, Hubbard) with no
+new engine. The free-fermion-solvable models (the XY chain / transverse-field Ising model) give an *analytic*
+many-body spectrum, a fermionic exactness gate for the grade truncation.
+
+```@autodocs
+Modules = [RestrictedSpinDynamics]
+Pages = ["basis/fermion.jl"]
+Private = false
+```
 
 ## Sparse Labels (N > 64)
 

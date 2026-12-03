@@ -133,12 +133,34 @@ function csa_hamiltonian(N::Int, i::Int, sigma; gamma, B0, Bdir = (0.0, 0.0, 1.0
     return zeeman(N, [k == i ? Δν : 0.0 for k in 1:N])
 end
 
+"""
+    knight(N, sites, K) -> PauliDict
+
+The Knight shift: the coherent Larmor-frequency offset `Σ_{s∈sites} 2π K Iz_s` (`K` in Hz) from the static
+conduction-electron spin polarization at the nucleus, the coherent (Lamb-shift) companion to
+[`korringa_relaxation`](@ref). It is a [`zeeman`](@ref) offset on the hyperfine-coupled `sites`, nearly
+temperature-independent for a simple metal, so `K` alongside the Korringa coefficient `κ` carries the Korringa
+ratio.
+
+# Examples
+```jldoctest
+julia> length(knight(2, 1:2, 5.0))   # a shift on each of 2 coupled sites
+2
+```
+"""
+knight(N::Int, sites, K) = zeeman(N, [s in sites ? float(K) : 0.0 for s in 1:N])
+
 # Named terms for `hamiltonian(...)`; each wraps an add_*! primitive and returns a PauliDict.
 
 """
     zeeman(N, freqs) -> PauliDict
 
 Zeeman / chemical-shift term `Σ_s 2π ν_s Iz_s` (`freqs` in Hz, length `N`); zero shifts dropped.
+
+The sign is yours: `freqs` enter as given. For the NMR convention (`ω₀ = −γB₀`, thermal equilibrium along +z,
+radiation damping and the RASER self-drive recipe stabilizing +z, lasing from the lower hemisphere) pass the
+Larmor frequencies/offsets **negated** for γ > 0. Mixing conventions (positive offsets with a +z-stabilizing
+self-drive) silently swaps which state is inverted. See [`thermal_relaxation`](@ref).
 
 Higher spin: a trailing `radix` (per-site dims, or scalar `d`) gives the tensor form ([Higher-Spin](@ref)).
 
@@ -291,10 +313,17 @@ julia> length(H)   # 1 Zeeman + 3 dot-product terms
 4
 ```
 """
+hamiltonian() = PauliDict()                                  # no terms -> empty Hamiltonian; disambiguates the zero-arg variadic call
 hamiltonian(terms::PauliDict...) = reduce(op_add, terms; init = PauliDict())
-# sparse-label (N > 64) composer: seed from the first term so the label type follows (no PauliDict init)
-hamiltonian(terms::Dict{L,ComplexF64}...) where {L<:SparsePauliLabel} = reduce(op_add, terms)
-hamiltonian(terms::Dict{L,ComplexF64}...) where {L<:SparseSpinTensorLabel} = reduce(op_add, terms)  # N > 64 tensor
+# sparse-label (N > 64) composer: seed from the first term so the label type follows (no PauliDict init). A
+# leading non-vararg arg binds `L` and keeps the zero-arg case on `hamiltonian()` (no unbound-L / self-ambiguity).
+hamiltonian(t::Dict{L,ComplexF64}, ts::Dict{L,ComplexF64}...) where {L<:SparsePauliLabel} = reduce(op_add, (t, ts...))
+hamiltonian(t::Dict{L,ComplexF64}, ts::Dict{L,ComplexF64}...) where {L<:SparseSpinTensorLabel} = reduce(op_add, (t, ts...))  # N > 64 tensor
+# bosonic (CV) + mixed spin-boson terms sum through the one composer too (boson_hamiltonian/spinboson_hamiltonian
+# are the all-in-one builders; these let hand-built BosonDict/SpinBosonDict terms compose the same way)
+hamiltonian(terms::BosonDict...) = reduce(op_add, terms; init = BosonDict())
+hamiltonian(terms::SpinBosonDict...) = reduce(op_add, terms; init = SpinBosonDict())
+hamiltonian(terms::FermionDict...) = reduce(op_add, terms; init = FermionDict())   # map with jordan_wigner to run
 
 # higher-spin (spin > 1/2) coherent terms (TensorDict twins of the Pauli terms; new physics: quadrupole).
 
@@ -405,4 +434,4 @@ Sum higher-spin named terms (tensor [`zeeman`](@ref), [`jcoupling`](@ref), [`qua
 into a Hamiltonian for a [`spin_tensor_basis`](@ref). Higher-spin twin of `hamiltonian(::PauliDict...)`.
 EXPERIMENTAL.
 """
-hamiltonian(terms::TensorDict{B}...) where {B} = reduce(op_add, terms; init = TensorDict{B}())
+hamiltonian(t::TensorDict{B}, ts::TensorDict{B}...) where {B} = reduce(op_add, (t, ts...))   # leading arg binds B; zero-arg -> hamiltonian()

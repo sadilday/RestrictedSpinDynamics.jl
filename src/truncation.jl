@@ -82,7 +82,18 @@ end
 # normalize `seeds` (any iterable of labels | PauliDict | (basis, c)) to a Vector{PauliLabel}.
 _seed_labels(seeds::PauliDict) = collect(keys(seeds))
 _seed_labels(seeds::Tuple{RestrictedBasis,<:AbstractVector}) = support_labels(seeds[1], seeds[2])
-_seed_labels(seeds) = collect(PauliLabel, seeds)
+_seed_labels(seeds::Pair) = _entry_labels(seeds.second)                      # one "name" => op pair
+function _seed_labels(seeds)
+    # the catch-all accepts every observables form (see `_obs_pairs`): a collection that mixes
+    # label entries, bare operator dicts, and name => op pairs flattens to the union of seed labels
+    out = PauliLabel[]
+    for s in seeds
+        append!(out, s isa Pair ? _entry_labels(s.second) : _entry_labels(s))
+    end
+    return out
+end
+_entry_labels(x::AbstractDict) = collect(keys(x))
+_entry_labels(x) = PauliLabel[convert(PauliLabel, x)]
 
 """
     support_labels(basis, c; atol=0.0) -> Vector{PauliLabel}
@@ -137,6 +148,7 @@ function reachable_labels(N::Int, kmax::Int, H::PauliDict, seeds;
     F = _flood(N, kmax, H, jumps, seed_labels, _couples_forward!; keep = clusterkeep, max_dim = max_dim)
     S = if direction === :observable
         observables === nothing && throw(ArgumentError(":observable needs observables to seed the backward flood"))
+        observables = _obs_pairs(observables)
         obs_seed = PauliLabel[p for (_, o) in observables for p in keys(o)]
         B = _flood(N, kmax, H, jumps, obs_seed, _couples_backward!; keep = clusterkeep, max_dim = max_dim)
         intersect(F, B)
@@ -280,6 +292,7 @@ function reachable_labels(b::RestrictedBasis{<:AbstractIndex,SpinTensorLabel{B}}
     F = _tensor_flood(b, H, jp, tabs, support_labels(b, c0), _tensor_couples_forward!; kmax = kmax, max_dim = max_dim)
     S = if direction === :observable
         observables === nothing && throw(ArgumentError(":observable needs observables to seed the backward flood"))
+        observables = _obs_pairs(observables)
         Bset = _tensor_flood(b, H, jp, tabs, _obs_seed_labels(observables), _tensor_couples_backward!; kmax = kmax, max_dim = max_dim)
         intersect(F, Bset)
     else
@@ -310,6 +323,7 @@ end
 function observable_labels(b::RestrictedBasis{<:AbstractIndex,SpinTensorLabel{B}}, H::TensorDict{B}, observables;
                            jumps = Tuple{TensorDict{B},Float64}[], kmax::Int = b.kmax,
                            protect_identity = true, max_dim = nothing) where {B}
+    observables = _obs_pairs(observables)
     tabs, jp = _tensor_prep(b, jumps)
     S = _tensor_flood(b, H, jp, tabs, _obs_seed_labels(observables), _tensor_couples_backward!; kmax = kmax, max_dim = max_dim)
     protect_identity && push!(S, spin_tensor_id(B))
@@ -319,6 +333,7 @@ end
 function observable_basis(b::RestrictedBasis{<:AbstractIndex,SpinTensorLabel{B}}, H::TensorDict{B}, observables;
                           jumps = Tuple{TensorDict{B},Float64}[], kmax::Int = b.kmax,
                           protect_identity = true, index::Symbol = :auto, max_dim = nothing) where {B}
+    observables = _obs_pairs(observables)
     labels = observable_labels(b, H, observables; jumps = jumps, kmax = kmax, protect_identity = protect_identity, max_dim = max_dim)
     return _rebasis(b, labels; kmax = kmax, index = index)
 end
@@ -461,10 +476,6 @@ end
       -> (; verdict::Symbol, stabilizable::Bool, alpha, omega, kreiss, kreiss_upper,
             transient_peak, kernel_peak, kernel_integral, controllable_dim, complement_dim)
 
-!!! warning "Experimental"
-    Stability-relaxed verdict from the dense, non-normal spectrum of the complement block; a small-system
-    tool like [`linearize`](@ref) / [`propagate_dense`](@ref), and the API may change.
-
 Is the restricted system stabilizable from `seeds`? The dynamics populate only the reachable set of strings;
 the *uncontrollable* strings are everything else, and `stabilizable` asks whether all of them decay on their
 own. If they do, truncation that drops them is safe; if any persists, it is an uncontrollable mode that never
@@ -514,10 +525,6 @@ end
       -> (; verdict::Symbol, detectable::Bool, alpha, omega, kreiss, kreiss_upper,
             transient_peak, kernel_peak, kernel_integral, observable_dim, complement_dim)
 
-!!! warning "Experimental"
-    Stability-relaxed verdict from the dense, non-normal spectrum of the complement block; a small-system
-    tool like [`linearize`](@ref) / [`propagate_dense`](@ref), and the API may change.
-
 Is the restricted system detectable through `observables`? The observables see only some strings; the
 *unobservable* strings are everything else, and `detectable` asks whether all of them decay on their own. An
 unobservable string that relaxes to zero is safe to drop; one that persists corrupts the long-time result
@@ -542,6 +549,7 @@ true
 function detectable(N::Int, kmax::Int, H::PauliDict, observables;
                     jumps = Tuple{PauliDict,Float64}[], clusters = nothing, atol = 1e-9,
                     level::Symbol = :abscissa, transient_tol = 1.0)
+    # `_seed_labels` downstream accepts every observables form (pairs, bare operators, labels) directly
     keep = observable_labels(N, kmax, H, observables; jumps = jumps, clusters = clusters)
     cs = _complement_spectrum(N, kmax, H, jumps, keep, clusters)
     m = _stability_metrics(cs, level)
@@ -582,6 +590,7 @@ end
 function detectable(b::RestrictedBasis{<:AbstractIndex,SpinTensorLabel{B}}, H::TensorDict{B}, observables;
                     jumps = Tuple{TensorDict{B},Float64}[], kmax::Int = b.kmax, atol = 1e-9,
                     level::Symbol = :abscissa, transient_tol = 1.0) where {B}
+    observables = _obs_pairs(observables)
     keep = observable_labels(b, H, observables; jumps = jumps, kmax = kmax)
     cs = _complement_spectrum(spin_tensor_basis(b.N, kmax, b.radix), H, jumps, keep)
     m = _stability_metrics(cs, level)
@@ -746,11 +755,6 @@ weight behind [`zero_track_elimination`](@ref)'s `criterion=:dual`. `importance`
 (`:peak_product` | `:peak_share` | `:integral`), aggregated over `observables` as the per-row max. Requires
 an unsymmetrized basis.
 
-!!! warning "Experimental"
-    The observable-aware (adjoint/dual) importance is an **offline, two-pass** tool and its API may change.
-    It is the drop signal behind [`zero_track_elimination`](@ref)'s experimental `criterion=:dual`; it is
-    deliberately NOT used in online [`propagate_adaptive`](@ref) (a per-chunk costate is myopic there).
-
 # Examples
 ```jldoctest
 julia> b = restricted_basis(3, 2); H = hamiltonian(jcoupling(3, 1, 2, 5.0));
@@ -765,6 +769,7 @@ true
 """
 function track_importance(basis::RestrictedBasis, L, c0, ts; observables,
                           importance::Symbol = :peak_product, dt = nothing, krylov_m = 30)
+    observables = _obs_pairs(observables)
     basis.sym === nothing || throw(ArgumentError("track_importance needs an unsymmetrized basis (sym === nothing)"))
     tgrid = collect(float.(ts))
     c = Vector{ComplexF64}(c0)
@@ -795,11 +800,6 @@ support, every observable's strings, and `protect` are always kept, so trace and
   dropping rows that populate but do not influence the observables (`importance` picks the scalar; falls back
   to `:amplitude` with a warning if `observables` is empty).
 
-!!! warning "Experimental"
-    The default `criterion=:amplitude` path and the returned meters are stable. The observable-aware
-    `criterion=:dual`/`:importance` path and the `importance` keyword (see [`track_importance`](@ref)) are
-    **experimental**, an offline, two-pass observable-error heuristic whose API may change.
-
 Returns the pruned `basis`, rebuilt `L`, re-embedded `c0`, `kept`/`dropped`, and meters: `residual_leakage`
 (worst-case state-agnostic boundary flow), `residual_flow = (peak, integral)` (the state-weighted flow over
 the test trajectory, the honest per-run number, ~0 when exact), `obs_error` (`Σ_dropped I_i`, `NaN` unless a
@@ -823,6 +823,7 @@ function zero_track_elimination(basis::RestrictedBasis, H::PauliDict, c0, ts;
                                 criterion::Symbol = :amplitude, importance::Symbol = :peak_product,
                                 iterative = false, maxiter = 5,
                                 protect = PauliLabel[], dt = nothing, krylov_m = 30)
+    observables = _obs_pairs(observables)
     basis.sym === nothing || throw(ArgumentError("zero_track_elimination needs an unsymmetrized basis (sym === nothing)"))
     crit = criterion
     if crit in (:dual, :importance) && isempty(observables)
@@ -1021,6 +1022,7 @@ function _propagate_adaptive(basis::RestrictedBasis, H, c0, ts;
                             tol = 1e-6, drop = false, drop_tol = tol / 10, drop_budget = nothing,
                             regrow_every = 1, grow_hops = 1, dt = nothing, krylov_m = 30,
                             backend = :cpu, precision = :double, device = nothing)
+    observables = _obs_pairs(observables)
     basis.sym === nothing || throw(ArgumentError("propagate_adaptive needs an unsymmetrized basis (sym === nothing)"))
     L = eltype(basis.labels); N = basis.N
     id = identity_label(L)
@@ -1166,10 +1168,6 @@ end
     grade_tiers(N, kmax, H, seeds; jumps=[], observables=nothing, err_tol=1e-3, atol=1e-9,
                 exact_floor=nothing, T_max=10.0) -> (; k_exact, k_memory, k_markov, tiers, fom, err_est, contiguous)
 
-!!! warning "Experimental"
-    Static, spectrum-based grade-tiering heuristic; `err_est` is an a-posteriori guide (operator-norm proxies),
-    not a rigorous bound, and the API may change.
-
 Assign each grade shell of the restricted Liouvillian a reduction tier: `:exact` (core), `:memory`
 (non-Markovian [`memory_kernel`](@ref)), `:markov` ([`effective_liouvillian`](@ref) Schur fold), or `:drop`,
 under one relative knob `err_tol`. Because `𝓛` is grade-banded the complement peels shell by shell from grade
@@ -1247,11 +1245,8 @@ function grade_tiers(N::Int, kmax::Int, H::PauliDict, seeds;
 end
 
 """
-    grade_reduce(N, kmax, H, seeds; jumps=[], observables=nothing, err_tol=1e-3, npoles=:all, kwargs...)
+    grade_reduce(N, kmax, H, seeds; jumps=[], observables=nothing, err_tol=1e-3, rank=:all, kwargs...)
       -> MemoryKernel   (or `(; basis, L)` when there is no memory region)
-
-!!! warning "Experimental"
-    Builds on the heuristic [`grade_tiers`](@ref); the API may change.
 
 Assemble the tiered reduced generator chosen by [`grade_tiers`](@ref) by composing the two existing
 reductions: drop grades above `k_markov` (truncate the basis), Schur-fold the `:markov` shells with
@@ -1276,7 +1271,7 @@ true
 """
 function grade_reduce(N::Int, kmax::Int, H::PauliDict, seeds;
                       jumps = Tuple{PauliDict,Float64}[], observables = nothing,
-                      err_tol = 1e-3, npoles = :all, kwargs...)
+                      err_tol = 1e-3, rank = :all, kwargs...)
     t = grade_tiers(N, kmax, H, seeds; jumps = jumps, observables = observables, err_tol = err_tol, kwargs...)
     t.contiguous ||
         @warn "grade_reduce: tiers non-contiguous in grade; using the contiguous-prefix cutoffs" k_exact = t.k_exact k_memory = t.k_memory k_markov = t.k_markov maxlog = 1
@@ -1288,6 +1283,262 @@ function grade_reduce(N::Int, kmax::Int, H::PauliDict, seeds;
         effective_liouvillian(b_work, L_work, restricted_basis(N, t.k_memory)) :
         (; basis = b_work, L = Matrix(L_work))
     t.k_memory > t.k_exact &&                                         # :memory shells -> non-Markovian kernel
-        return memory_kernel(gen.basis, gen.L, restricted_basis(N, t.k_exact); npoles = npoles)
+        return memory_kernel(gen.basis, gen.L, restricted_basis(N, t.k_exact); rank = rank)
     return (; basis = gen.basis, L = gen.L)                           # no memory region: pure Schur/exact reduction
+end
+
+# ---------------------------------------------------------------------------
+# Grade-flow diagnostics (experimental, internal): the grade-flow horizon and its
+# Poisson-channel decomposition. Coherent dynamics raises coefficient mass in grade
+# at velocity J; local relaxation drains it grade-weighted at ~g*gamma. The ratio
+# R = J/gamma is the stationary horizon, and the grade occupation settles near
+# Poisson(R). These read that structure off the generator and fit the grade-mass
+# profile to a nonnegative mixture of Poisson channels, the grade-side analogue of
+# the HEOM bath Matsubara decomposition (`decompose(bath)`). Validate the profile
+# against the exact-Fock companion and the majorization cone (`majorizes`).
+# ---------------------------------------------------------------------------
+
+"""
+    grade_purity_profile(basis, c) -> (; grades, mass)
+
+Per-grade Hilbert-Schmidt mass of `ρ = Σ_α c_α P_α`: `mass[g+1] = Σ_{grade(α)=g} 2^N |c_α|²` (a
+symmetry-adapted row divides by its orbit size, matching [`purity`](@ref)). `grades` is `0:kmax` and
+`sum(mass) == purity(basis, c) == Tr(ρ²)`. The cheap grade-resolved mixedness profile `P_g`: how the
+coefficient energy spreads over correlation order, and so what a grade truncation discards from the top.
+
+"""
+function grade_purity_profile(basis::RestrictedBasis{<:AbstractIndex,PauliLabel}, c::AbstractVector)
+    D = hilbert_dim(basis)
+    mass = zeros(Float64, basis.kmax + 1)
+    sym = basis.sym !== nothing
+    for i in 1:length(basis)
+        g = grade(basis.labels[i], basis.N)
+        w = sym ? D / basis.orbit_sizes[i] : float(D)
+        mass[g+1] += w * abs2(c[i])
+    end
+    return (; grades = 0:basis.kmax, mass = mass)
+end
+
+"""
+    grade_flow_horizon(basis, H; jumps) -> (; J, gamma, R)
+
+Mean-field grade horizon, read off the generator before propagating. The coherent part
+`-i[H, ·]` raises grade at velocity `J` (the RMS of its `g -> g+1` band); local relaxation drains it
+grade-weighted, `Γ_g ≈ g·γ` (the dissipator diagonal). Their ratio `R = J/γ` is the stationary horizon:
+the grade occupation settles near `Poisson(R)`, so a grade-`R` truncation plus an `O(√R)` margin captures
+all but an exponential tail. These are band estimates, not exact rates; validate the resulting profile
+against the exact-Fock companion.
+
+"""
+function grade_flow_horizon(basis::RestrictedBasis{<:AbstractIndex,PauliLabel}, H::PauliDict;
+                            jumps = Tuple{PauliDict,Float64}[])
+    N = basis.N
+    gr = Int[grade(l, N) for l in basis.labels]
+    gmax = maximum(gr)
+    Lc = build_liouvillian(basis, H; jumps = Tuple{PauliDict,Float64}[], check_sector = false)
+    Ld = build_liouvillian(basis, PauliDict(); jumps = jumps, check_sector = false)
+    # coherent grade-raising velocity J: RMS of the g -> g+1 band of the commutator generator
+    ri, ci, v = findnz(Lc)
+    band = gr[ri] .== gr[ci] .+ 1
+    J = any(band) ? sqrt(sum(abs2, @view v[band]) / count(band)) : 0.0
+    # dissipative drain: the dissipator diagonal magnitude, bucketed and averaged per grade
+    d = abs.(real.(diag(Ld)))
+    drain = zeros(Float64, gmax + 1); cnt = zeros(Int, gmax + 1)
+    for i in eachindex(gr); drain[gr[i]+1] += d[i]; cnt[gr[i]+1] += 1; end
+    for g in eachindex(drain); cnt[g] > 0 && (drain[g] /= cnt[g]); end
+    # per-grade gamma from the expected Γ_g ≈ g·γ scaling, averaged over populated grades g>=1
+    gammas = Float64[drain[g+1] / g for g in 1:gmax if cnt[g+1] > 0 && drain[g+1] > 0]
+    gamma = isempty(gammas) ? 0.0 : sum(gammas) / length(gammas)
+    R = gamma > 0 ? J / gamma : Inf
+    return (; J = J, gamma = gamma, R = R)
+end
+
+# Poisson pmf P(g; R) = R^g e^{-R} / g!, computed in log space so it never overflows for larger g.
+_poisson_pmf(g::Integer, R::Real) = R <= 0 ? (g == 0 ? 1.0 : 0.0) :
+    exp(-R + g * log(R) - sum(log, 1:g; init = 0.0))
+
+# Nonnegative least squares A w ≈ P by multiplicative (Lee-Seung) updates; A, P are nonnegative here
+# (Poisson pmfs and grade masses), so the iteration stays nonnegative from a positive start.
+function _nnls_mult(A::AbstractMatrix, P::AbstractVector; iters::Int = 500)
+    AtP = A' * P
+    AtA = A' * A
+    w = fill(sum(P) / size(A, 2) + eps(), size(A, 2))
+    for _ in 1:iters
+        w = w .* (AtP ./ (AtA * w .+ eps()))
+    end
+    return w
+end
+
+"""
+    grade_flow_decompose(profile; nchannels=4, Rmax=nothing) -> (; weight, R, resid)
+    grade_flow_decompose(basis, H; jumps, nchannels=4, Rmax=nothing) -> (; weight, R, resid)
+
+Decompose a grade-mass profile `P_g` (from [`grade_purity_profile`](@ref)) into a nonnegative mixture of
+Poisson/birth-death channels on a fixed rate grid, `P_g ≈ Σ_k weight_k · Poisson(g; R_k)` with
+`Poisson(g; R) = R^g e^{-R}/g!`. The grade-flow analogue of the HEOM bath Matsubara decomposition
+(`decompose`): fixed rates (poles), nonnegative linear weights (residues), and `nchannels` the
+convergence knob (the `n_matsubara` analogue). Returns the channel `weight`s, their rates `R`, and the
+relative residual `‖Aw − P‖ / ‖P‖`. The `(basis, H; jumps)` method fits the stationary profile, from
+`steady_state`. `Rmax` defaults to the top grade; raise `nchannels`/`Rmax` until `resid` saturates.
+
+"""
+function grade_flow_decompose(profile::AbstractVector{<:Real}; nchannels::Int = 4, Rmax = nothing)
+    nchannels >= 1 || throw(ArgumentError("nchannels must be >= 1 (got $nchannels)"))
+    P = collect(float.(profile))
+    gmax = length(P) - 1
+    Rhi = Rmax === nothing ? max(1.0, float(gmax)) : float(Rmax)
+    Rgrid = collect(range(Rhi / nchannels, Rhi; length = nchannels))        # (0, Rmax]
+    A = Float64[_poisson_pmf(g, R) for g in 0:gmax, R in Rgrid]
+    w = _nnls_mult(A, P)
+    resid = norm(A * w - P) / max(norm(P), eps())
+    return (; weight = w, R = Rgrid, resid = resid)
+end
+
+function grade_flow_decompose(basis::RestrictedBasis{<:AbstractIndex,PauliLabel}, H::PauliDict;
+                              jumps = Tuple{PauliDict,Float64}[], nchannels::Int = 4, Rmax = nothing)
+    L = build_liouvillian(basis, H; jumps = jumps, check_sector = false)
+    css = steady_state(basis, L)
+    prof = grade_purity_profile(basis, css).mass
+    return grade_flow_decompose(prof; nchannels = nchannels, Rmax = Rmax)
+end
+
+"""
+    minimum_grade(N, H, seeds; jumps = [], observables = nothing, margin = 1.0, max_dim = nothing)
+        -> (; kmax, dla_floor, reachable_grade, dissipation_horizon, exact)
+
+The recommended grade cutoff, composing the three minimum-grade estimators into one `kmax` (their minimum) for
+a spin-`1/2` system (Hamiltonian `H::PauliDict`, optional `jumps`), with the initial-state/observable support
+in `seeds` (a `(basis, c)` pair, a `PauliDict`, or a label collection).
+
+- `dla_floor` ([`dla_report`](@ref)`.grade_floor`) is the exact, closed-system, state-independent floor: the
+  grade at which the dynamical Lie algebra closes.
+- `reachable_grade` is the highest grade actually populated in the generator-closed reachable set from `seeds`
+  (and, if `observables` is given, co-reachable to them via [`reachable_labels`](@ref)`(direction = :observable)`):
+  exact for this experiment, and `≤ dla_floor`.
+- `dissipation_horizon` is the open-system cutoff `⌈R + margin·√R⌉` from the mean-field horizon
+  `R = J/γ` ([`grade_flow_horizon`](@ref)); `nothing` when there is no dissipation (`γ = 0`). This is an
+  approximate (convergent) estimate, not an exact floor.
+
+`kmax = min(reachable_grade, dissipation_horizon)`. The `exact` flag is `true` when the exact floor binds
+(zero-error truncation) and `false` when the dissipation horizon is tighter (a convergence estimate leaving an
+exponential tail). The provisional grade-`dla_floor` basis is guarded by `max_dim` (a `BasisTooLargeError`).
+
+"""
+function minimum_grade(N::Int, H::PauliDict, seeds; jumps = Tuple{PauliDict,Float64}[],
+                       observables = nothing, margin::Real = 1.0, max_dim = nothing)
+    dla_floor = dla_report(N, collect(keys(H))).grade_floor
+    max_dim !== nothing && _restricted_dim(N, dla_floor) > max_dim &&
+        throw(BasisTooLargeError(_restricted_dim(N, dla_floor), max_dim, "minimum_grade provisional grade-$dla_floor basis"))
+    dir = observables === nothing ? :forward : :observable
+    labs = reachable_labels(N, dla_floor, H, seeds; jumps = jumps, observables = observables,
+                            direction = dir, max_dim = max_dim)
+    reachable_grade = isempty(labs) ? 0 : maximum(grade(l, N) for l in labs)
+    bprov = restricted_basis(N, dla_floor)::RestrictedBasis{<:AbstractIndex,PauliLabel}   # spin-1/2 (N ≤ 64)
+    R = grade_flow_horizon(bprov, H; jumps = jumps).R
+    horizon = isfinite(R) ? Int(ceil(R + margin * sqrt(R))) : nothing
+    kmax = horizon === nothing ? reachable_grade : min(reachable_grade, horizon)
+    exact = horizon === nothing || horizon >= reachable_grade
+    return (; kmax, dla_floor, reachable_grade, dissipation_horizon = horizon, exact)
+end
+
+using LinearAlgebra: eigen, dot, SymTridiagonal, Diagonal, norm
+
+# an operator (PauliDict) as a coefficient vector over the basis; labels outside the basis are dropped (projected).
+function _op_coeffvector(basis::RestrictedBasis, O::AbstractDict)
+    c = zeros(ComplexF64, length(basis))
+    for (p, v) in O
+        i = lookup(basis, p)
+        i > 0 && (c[i] = ComplexF64(v))
+    end
+    return c
+end
+
+"""
+    lanczos_coefficients(basis, H, seed; nsteps = length(basis), tol = 1e-10) -> (; a, b, Q)
+
+Lanczos (operator-growth) tridiagonalization of the coherent Liouvillian `𝓛 = [H, ·]` in the Krylov space of
+the `seed` operator, over the restricted `basis`. Returns the diagonal coefficients `a`, the off-diagonal `b`
+(the operator-growth ladder `b_n`), and the Lanczos vectors `Q` (columns, as basis-coefficient vectors). At
+infinite temperature `a ≈ 0` and `b_n` is the ladder of operator-growth frequencies, the exact counterpart of
+the mean-field grade-raising velocity in [`grade_flow_horizon`](@ref). The inner product is the Hilbert-Schmidt
+one, which in the Cartesian Pauli basis is the coefficient dot product; see
+[Liu, Tang, Zhai](@ref ref-liu-krylov-2023) for the open-system extension.
+
+"""
+function lanczos_coefficients(basis::RestrictedBasis{<:AbstractIndex,PauliLabel}, H::PauliDict, seed::PauliDict;
+                              nsteps::Int = length(basis), tol::Real = 1e-10)
+    𝓛 = 1im .* build_liouvillian(basis, H; jumps = Tuple{PauliDict,Float64}[], check_sector = false)
+    v = _op_coeffvector(basis, seed)
+    n0 = norm(v)
+    n0 > 0 || throw(ArgumentError("lanczos_coefficients: seed is empty in this basis"))
+    m = min(nsteps, length(basis))
+    a = Float64[]; b = Float64[]; Q = Vector{Vector{ComplexF64}}()
+    q = v ./ n0
+    qprev = zeros(ComplexF64, length(v)); bprev = 0.0
+    for _ in 1:m
+        push!(Q, q)
+        w = 𝓛 * q
+        an = real(dot(q, w))
+        w .-= an .* q .+ bprev .* qprev
+        for u in Q                                  # full reorthogonalization (small m; keeps b_n clean)
+            w .-= dot(u, w) .* u
+        end
+        bn = norm(w)
+        push!(a, an)
+        bn < tol && break
+        push!(b, bn)
+        qprev = q; q = w ./ bn; bprev = bn
+    end
+    return (; a = a, b = b, Q = reduce(hcat, Q))
+end
+
+"""
+    lanczos_loss(basis, jumps, Q) -> d
+
+Per-vector dissipative loss `d_n = Σ_i γ_i ‖[W_n, M_i]‖²` of the Lanczos vectors `Q` (columns from
+[`lanczos_coefficients`](@ref)), for Lindblad `jumps = [(M_i, γ_i), …]`. `d_n` is the rate at which the bath
+drains the `n`-th Krylov vector; it grows with operator size, the microscopic origin of the grade-weighted
+drain `Γ_g ≈ g γ` ([`grade_flow_horizon`](@ref)) and the on-site loss of the open operator-growth chain
+([Liu, Tang, Zhai](@ref ref-liu-krylov-2023)).
+"""
+function lanczos_loss(basis::RestrictedBasis{<:AbstractIndex,PauliLabel}, jumps, Q::AbstractMatrix)
+    adMs = [(1im .* build_liouvillian(basis, M; jumps = Tuple{PauliDict,Float64}[], check_sector = false), float(γ))
+            for (M, γ) in jumps]
+    return [sum(γ * sum(abs2, adM * view(Q, :, n)) for (adM, γ) in adMs; init = 0.0) for n in axes(Q, 2)]
+end
+
+"""
+    krylov_complexity(basis, H, seed, ts; jumps = [], nsteps = length(basis)) -> (; ts, K, b, d)
+
+Krylov (operator-growth) complexity `K(t) = Σ_n n |φ_n|² / Σ_n |φ_n|²` of the `seed` operator under
+`𝓛 = [H, ·]`, over the restricted `basis`. `φ(t) = exp(-i T t) e_0` runs on the Lanczos tridiagonal `T`
+([`lanczos_coefficients`](@ref)), so `K` is the mean position reached along the operator-growth chain, the exact
+counterpart of the mean grade `⟨k⟩(t)`. With `jumps` the chain gains the diagonal loss `d_n`
+([`lanczos_loss`](@ref)); the chain weight `Σ|φ_n|²` is then no longer conserved, so `K` is normalized by it and
+saturates at a finite value, the operator-growth reading of the dissipation cutoff
+([Liu, Tang, Zhai](@ref ref-liu-krylov-2023)). Returns the times, `K`, the coefficients `b`, and the loss `d`
+(empty when closed).
+
+"""
+function krylov_complexity(basis::RestrictedBasis{<:AbstractIndex,PauliLabel}, H::PauliDict, seed::PauliDict, ts;
+                           jumps = Tuple{PauliDict,Float64}[], nsteps::Int = length(basis))
+    lz = lanczos_coefficients(basis, H, seed; nsteps = nsteps)
+    m = length(lz.a)
+    T = SymTridiagonal(lz.a, lz.b[1:m-1])
+    d = isempty(jumps) ? Float64[] : lanczos_loss(basis, jumps, lz.Q)
+    G = Matrix{ComplexF64}(-1im .* T)
+    isempty(d) || (G -= Diagonal(ComplexF64.(d)))
+    F = eigen(G)
+    e0 = zeros(ComplexF64, m); e0[1] = 1.0
+    c0 = F.vectors \ e0
+    ns = collect(0:(m-1))
+    # K(t) = Σ n|φ_n|² / Σ|φ_n|²; the chain weight Σ|φ_n|² is conserved (= 1) when closed but decays under the
+    # loss d_n, so normalizing by it makes K saturate at the localization length rather than decay to zero.
+    function _kc(t)
+        φ = F.vectors * (exp.(F.values .* float(t)) .* c0)
+        z = sum(abs2, φ)
+        return z > 0 ? sum(ns .* abs2.(φ)) / z : 0.0
+    end
+    K = [_kc(t) for t in ts]
+    return (; ts = collect(ts), K = K, b = lz.b, d = d)
 end

@@ -120,14 +120,31 @@ julia> length(ladder_mult(LadderLabel(1, 0), LadderLabel(1, 0), 1))   # σ⁺σ�
 ```
 """
 function ladder_mult(p::LadderLabel, q::LadderLabel, N::Int)
-    acc = LadderDict(LADDER_ID => 1.0 + 0im)
+    # Only sites where BOTH operands are non-identity can branch into a sum (or annihilate); a site held
+    # by one operand alone passes through with coefficient 1 (I·e = e·I = e). Merge the exclusive sites
+    # into one baseline label first, then branch over the (usually zero or few) clash sites, so the common
+    # no-clash product is a single Dict insertion instead of N accumulator rebuilds.
+    base = p
+    nclash = 0
     for k in 1:N
-        br = _LADDER_T[lsite(p, k) + 1, lsite(q, k) + 1]
+        qk = lsite(q, k)
+        qk == 0 && continue
+        if lsite(base, k) == 0
+            base = lset(base, k, qk)
+        else
+            nclash += 1
+        end
+    end
+    nclash == 0 && return LadderDict(base => 1.0 + 0im)
+    acc = LadderDict(base => 1.0 + 0im)
+    for k in 1:N
+        pk = lsite(p, k)
+        (pk != 0 && lsite(q, k) != 0) || continue
+        br = _LADDER_T[pk + 1, lsite(q, k) + 1]
         isempty(br) && return LadderDict()      # a zero site kills the whole product
         new = LadderDict()
         for (lab, cc) in acc, (vr, cr) in br
-            l2 = lset(lab, k, vr)
-            _addto!(new, l2, cc * cr)
+            _addto!(new, lset(lab, k, vr), cc * cr)
         end
         acc = new
     end

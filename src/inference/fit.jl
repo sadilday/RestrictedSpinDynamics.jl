@@ -77,6 +77,10 @@ function _sigma_weights(conds, σ)
     w = Float64[]
     for (k, cond) in enumerate(conds)
         σk = σ isa Number ? float(σ) : float(σ[k])
+        isfinite(σk) && σk > 0 || throw(ArgumentError(
+            "noise level σ = $σk for condition $k: the Fisher/Cramer-Rao uncertainty is undefined for a " *
+            "zero (or non-finite) noise level - this happens when a fit is exact/noise-free (σ̂ = 0). " *
+            "Pass an explicit σ > 0 to `uncertainty`/`fit`, or fit data with nonzero noise."))
         append!(w, fill(1 / σk^2, length(cond.ops) * 2 * length(cond.ts)))
     end
     return w
@@ -85,7 +89,8 @@ end
 # EXACT forward-sensitivity Jacobian: propagate s_a = ∂c/∂θ_a alongside the state (ṡ_a = 𝓛 s_a + G_a c), so the
 # full output×param Jacobian is one sweep of (1+nparams) propagations - no finite-difference ε. Rows match
 # `_stack_model` (per condition: [re; im] per channel over samples). `method = :forward` uses the first-order
-# propagator derivative h·G·exp(h𝓛); `:frechet` uses the exact dense Van Loan block exponential.
+# propagator derivative h·G·exp(h𝓛); `:frechet` uses the exact dense Van Loan block exponential, densifying
+# 𝓛 and every G_a per timestep (O(dim^3) per step per parameter) - validation-only, not a production path.
 function _sens_jacobian(basis, conds, θ, terms, method, krylov_m)
     na = length(terms)
     blocks = Matrix{Float64}[]
@@ -101,13 +106,26 @@ function _sens_jacobian(basis, conds, θ, terms, method, krylov_m)
         c = ComplexF64.(cond.c0)
         S = [zeros(ComplexF64, d) for _ in 1:na]
         Lc = similar(c); fb = _FallbackCache()
+        # all-sparse operators: refill one preallocated buffer per interval (see `_AssemblyPlan`)
+        ops = Any[Ds..., Gs...]
+        useplan = _can_plan(L_base, ops)
+        splan = useplan ? _assembly_plan(L_base, ops) : nothing
+        sbuf = useplan ? _plan_buffer(splan) : nothing
+        gs = Vector{Float64}(undef, length(ops))
+        nd = length(Ds)
+        function Lk_at(k)
+            useplan || return _assemble(L_base, Ds, Gs, θ, @view U[:, k])
+            @inbounds for j in 1:nd;          gs[j] = U[j, k]; end
+            @inbounds for a2 in 1:length(Gs); gs[nd+a2] = θ[a2]; end
+            return _assemble!(sbuf, splan, gs)
+        end
         rec!(i) = for ch in 1:nch, a in 1:na
             v = sum(covs[ch] .* S[a]); base = (ch - 1) * 2 * (M + 1)
             Jc[base + i, a] = real(v); Jc[base + (M + 1) + i, a] = imag(v)
         end
         rec!(1)
         for k in 1:M
-            Lk = _assemble(L_base, Ds, Gs, θ, @view U[:, k])
+            Lk = Lk_at(k)
             cnext = _expv_substep(Lk, c, h[k], Lc, krylov_m, fb, "sens-c")
             for a in 1:na
                 SaE = _expv_substep(Lk, S[a], h[k], Lc, krylov_m, fb, "sens-s")
@@ -249,6 +267,9 @@ function _vp_eval(basis, conds, θ, build)
         G = _vp_design(basis, cond, build(θ, cond))
         sw = sqrt(cond.weights[1])
         a = (sw .* G) \ (sw .* cond.targets[1])               # VARPRO: concentrate amplitudes out
+        all(isfinite, a) || throw(ArgumentError("VARPRO amplitude solve produced a non-finite result: the " *
+            "component design matrix is rank-deficient (linearly dependent or redundant components). Reduce " *
+            "the number of components or make them distinct."))
         push!(amps, a); push!(resid, cond.targets[1] - G * a)
     end
     return amps, resid
@@ -270,16 +291,8 @@ function fit(basis::RestrictedBasis, conditions, sep::Separable;
     conds = [_condition(c) for c in conditions]
     θ = copy(sep.theta0); build = sep.build
     stackfn = θv -> (a = _vp_eval(basis, conds, θv, build); _vp_stack(conds, a[2]))
-    costfn = θv -> 0.5 * sum(abs2, stackfn(θv))
-    history = Float64[costfn(θ)]; λ = float(damping)
-    for it in 1:iters
-        r0 = stackfn(θ)
-        J = _fd_jac(stackfn, θ; ε = ε)
-        H = J' * J; grad = J' * r0; cost_cur = 0.5 * sum(abs2, r0)
-        θ, λ, _ = _lm_step(θ, cost_cur, grad, H, costfn, bounds, λ)
-        push!(history, costfn(θ))
-        verbose && @info "fit(separable)" iter=it cost=history[end] damping=λ
-    end
+    θ, history, _ = _lm_residual(stackfn, θ; bounds = bounds, iters = iters, damping = damping,
+                                 jacfn = (f, θv) -> _fd_jac(f, θv; ε = ε), verbose = verbose, label = "fit(separable)")
     amps, resid = _vp_eval(basis, conds, θ, build)
     cost_ = 0.5 * sum(abs2, _vp_stack(conds, resid))
     unc = nothing

@@ -13,6 +13,10 @@ Depth = 2:3
 [`build_liouvillian`](@ref) assembles the sparse superoperator ``\mathcal{L} = -i[H,\cdot] + \sum_j r_j\,D[L_j]``
 in the restricted basis, applying grade projection column by column. On a sectored basis
 [`check_sector_closure`](@ref) verifies the dynamics stays in the sector, keeping the restriction exact.
+Columns are independent, so every assembly method (Pauli, ladder weight-sector, spherical-tensor, and the
+boson / spin-boson moment generators) runs across Julia threads when available, with output identical to
+the serial build; the closure check is a one-time proof, so when rebuilding many same-shaped generators
+in a loop, verify once and pass `check_sector = false` thereafter.
 
 ```@autodocs
 Modules = [RestrictedSpinDynamics]
@@ -69,7 +73,8 @@ Private = false
 [`memory_kernel`](@ref) is the non-Markovian companion to [`effective_liouvillian`](@ref): it propagates the
 full Nakajima-Zwanzig kernel, where `effective_liouvillian` keeps only its Markovian (`s = 0`) limit. Each
 pole of the kernel embeds as one auxiliary memory block that the ordinary [`propagate`](@ref) `expv` stepper
-advances; `npoles = :all` is exact, `npoles = K` keeps the dominant poles for a reduced-memory model. See
+advances; `rank = :all` is exact, while `rank = N` keeps the dominant modes for a reduced-memory model, by
+residue-weighted poles (`method = :poles`) or balanced residualization (`method = :balanced`). See
 [Nakajima-Zwanzig Formalism](@ref) for the kernel theory.
 
 ```@autodocs
@@ -82,13 +87,31 @@ Private = false
 
 [`tcl_generator`](@ref) is the time-convolutionless branch: instead of the [`memory_kernel`](@ref) convolution
 it gives a compact, time-local generator on the kept subspace alone (no pseudomode embedding). It is second
-order in the `P`/`Q` coupling, accurate for weak leakage, and exhibits the known TCL breakdown at strong
-coupling (the generator turns unstable and the propagation diverges; use [`memory_kernel`](@ref), which is
-exact, there). See [Nakajima-Zwanzig Formalism](@ref).
+order in the `P`/`Q` coupling and accurate for weak leakage; the strong-coupling breakdown and when to
+prefer [`memory_kernel`](@ref) instead are on [Nakajima-Zwanzig Formalism](@ref).
 
 ```@autodocs
 Modules = [RestrictedSpinDynamics]
 Pages = ["tcl.jl"]
+Private = false
+```
+
+## Hierarchical Equations of Motion (HEOM)
+
+[`heom_generator`](@ref) propagates the spin system (`H`, coupled to one or more bosonic baths
+[`BosonicBath`](@ref) through Hermitian operators `Q`) together with a tower of auxiliary density
+operators (ADOs) encoding the bath memory, truncated at a total tier: the numerically-exact,
+non-perturbative member of the non-Markovian family (how it relates to the reduction routes above, and the
+pseudomode exactness reference, are on [Non-Markovian Dynamics](@ref)). A single-pole
+[`LorentzianBath`](@ref) and the overdamped thermal [`DrudeLorentzBath`](@ref) are the bath models; build
+the generator with [`heom_generator`](@ref) and evolve it with [`heom_propagate`](@ref) or solve its
+stationary state with [`heom_steady_state`](@ref). For
+large hierarchies the generator can be left matrix-free ([`HEOMMatrixFree`](@ref), `assemble = false`), pruned
+by ADO importance (`importance_threshold`), or compressed by grade-truncating each ADO's basis (`ado_grade`).
+
+```@autodocs
+Modules = [RestrictedSpinDynamics]
+Pages = ["heom.jl"]
 Private = false
 ```
 

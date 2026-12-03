@@ -55,8 +55,6 @@ StateOverlap(target::AbstractVector) = StateOverlap(ComplexF64.(target))
 """
     TransientGain(output, input, t)
 
-!!! warning "Experimental"
-
 Objective `J = σ_max(C e^{t·𝓛} B)`, the largest transient amplification of a non-normal `𝓛` into a
 measured channel over `[0, t]`. `output = C` (rows, e.g. an observable covector reshaped `1×n`) and
 `input = B` (columns of preparable states; `I` = any state). Optimized over **structural** parameters
@@ -107,20 +105,27 @@ TrajectoryFit(ops::AbstractVector, targets::AbstractVector; weights = ones(lengt
                   ones(length(first(targets))), loss, float(delta))
 
 """
-    OperatingPoint(ops, setpoint; ceiling = Inf, barrier = 0.0, balance = 0.0, weights = Float64[])
-
-!!! warning "Experimental"
+    OperatingPoint(ops, setpoint; ceiling = Inf, barrier = 0.0, balance = 0.0,
+                   site_weights = Float64[], weights = Float64[])
 
 Regulate a set of per-site operating levels to a near-threshold setpoint, over the whole trajectory. With
 `P_s(t) = ⟨ops[s]⟩(t)` (e.g. the per-site inversion `spin_op(N,s,3)` or excited population `I_s+ I_s-`),
 
-    J = -Σ_k w_k [ Σ_s (P_s - P*)²  +  β Σ_s max(P_s - P_max, 0)²  +  γ·Var_s(P_s) ] ,
+    J = -Σ_k w_k [ Σ_s a_s (P_s - P*_s)²  +  β Σ_s max(P_s - P_max, 0)²  +  γ·Var_s(P_s) ] ,
 
-maximizing `J` holds every site near `setpoint` `P*` while a ONE-SIDED barrier (`ceiling` `P_max`, weight
+maximizing `J` holds each site near its `setpoint` `P*_s` while a ONE-SIDED barrier (`ceiling` `P_max`, weight
 `barrier` `β`) penalizes excursions *above* it much harder than below, and the variance term (`balance` `γ`)
 punishes any single site running away, the anti-mode-collapse pressure. This is the spectroscopic
 "just above threshold" objective: enough gain for a narrow coherent line, not so much that nonlinear
 saturation / mode competition collapses the multi-site spectrum and distorts the shifts.
+
+Three handles target *particular* sites rather than the ensemble uniformly:
+- **which sites.** `ops` is exactly the set of sites regulated; leave a site out to let it run free.
+- **`setpoint`** is a scalar (same `P*` for all sites) or a per-site vector `P*_s` of length `length(ops)` -
+  hold one line bright and another suppressed by giving them different targets.
+- **`site_weights`** `a_s` (length `length(ops)`, default all 1) scales how hard each site is pulled to its
+  setpoint; raise it to prioritize a diagnostic line, drop it toward 0 to merely watch a site. The barrier
+  and balance terms stay full-strength on every site (saturation/collapse protection is never waived).
 
 A running-cost objective (seeded at every sample, like [`TrajectoryFit`](@ref)): `weights` has length
 `length(ts)` (defaults to uniform with the fixed `t = ts[1]` sample zeroed). Pair it with fast coherent
@@ -129,15 +134,24 @@ A running-cost objective (seeded at every sample, like [`TrajectoryFit`](@ref)):
 """
 struct OperatingPoint <: ControlObjective
     ops::Vector{Any}
-    setpoint::Float64
+    setpoint::Vector{Float64}
     ceiling::Float64
     barrier::Float64
     balance::Float64
+    site_weights::Vector{Float64}
     weights::Vector{Float64}
 end
-OperatingPoint(ops, setpoint; ceiling = Inf, barrier = 0.0, balance = 0.0, weights = Float64[]) =
-    OperatingPoint(collect(Any, ops), float(setpoint), float(ceiling), float(barrier),
-                   float(balance), Float64.(weights))
+function OperatingPoint(ops, setpoint; ceiling = Inf, barrier = 0.0, balance = 0.0,
+                        site_weights = Float64[], weights = Float64[])
+    opv = collect(Any, ops); n = length(opv)
+    sp = setpoint isa Number ? fill(float(setpoint), n) : Float64.(collect(setpoint))
+    length(sp) == n || throw(DimensionMismatch(
+        "OperatingPoint setpoint has $(length(sp)) targets but there are $n sites (length(ops))"))
+    aw = isempty(site_weights) ? ones(n) : Float64.(collect(site_weights))
+    length(aw) == n || throw(DimensionMismatch(
+        "OperatingPoint site_weights has $(length(aw)) entries but there are $n sites (length(ops))"))
+    OperatingPoint(opv, sp, float(ceiling), float(barrier), float(balance), aw, Float64.(weights))
+end
 
 """
     objective_value(obj::ControlObjective, basis, cT) -> Real
@@ -208,8 +222,9 @@ function _opcost(obj::OperatingPoint, P)
     n = length(P); Pbar = sum(P) / n
     g = 0.0; dg = zeros(Float64, n)
     for s in 1:n
-        e = P[s] - obj.setpoint
-        g += e^2; dg[s] += 2e                                  # regulate to setpoint
+        a = obj.site_weights[s]                                # per-site priority on the setpoint pull
+        e = P[s] - obj.setpoint[s]
+        g += a * e^2; dg[s] += a * 2e                          # regulate to this site's setpoint
         over = P[s] - obj.ceiling
         if over > 0                                            # one-sided barrier above the collapse onset
             g += obj.barrier * over^2; dg[s] += 2 * obj.barrier * over
@@ -296,8 +311,6 @@ actuator(term; lag = 0.0, saturation = :identity, satmax = 1.0, satK = 1.0, boun
 """
     ParametricDrive
 
-!!! warning "Experimental"
-
 A coherent drive whose continuous envelope is a smooth function of a FEW shape parameters, `u(t) = f(θ, t)`,
 so GRAPE optimizes `θ` (amplitude, center frequency, sweep rate, ...) rather than one amplitude per interval.
 This is the parametric-pulse / CRAB step, natural for chirps and adiabatic sweeps, and bandwidth-limited by
@@ -317,8 +330,6 @@ end
 
 """
     parametric_drive(generator, f, init; bounds = nothing) -> ParametricDrive
-
-!!! warning "Experimental"
 
 A [`ParametricDrive`](@ref) with envelope `f(θ, t)` (θ a parameter vector), initial parameters `init`, and
 optional per-parameter `bounds = (lo, hi)`.
@@ -555,13 +566,31 @@ function _trajectory_gradient(basis, prob, L_base, Ds, Gs, θ, U, c0, ts, method
         for k in 1:M; θact[s, k] = _sat_apply(acts[s], pvals[s][k]); end
     end
 
+    # All-sparse operators refill two preallocated buffers (forward + adjoint patterns, see `_AssemblyPlan`)
+    # instead of allocating a fresh sparse sum (and a `copy(Lk')`) every interval. Coefficients are real, so
+    # the adjoint plan over the adjointed operators assembles exactly `Lk'`.
+    ops = Any[Ds..., Gs..., Acts...]
+    useplan = _can_plan(L_base, ops)
+    fplan = useplan ? _assembly_plan(L_base, ops) : nothing
+    fbuf = useplan ? _plan_buffer(fplan) : nothing
+    aplan = useplan ? _assembly_plan(SparseMatrixCSC(L_base'), [SparseMatrixCSC(O') for O in ops]) : nothing
+    abuf = useplan ? _plan_buffer(aplan) : nothing
+    gvec = Vector{Float64}(undef, length(ops))
+    function fillg!(k)
+        @inbounds for j in 1:nd;  gvec[j] = U[j, k];              end
+        @inbounds for a in 1:na;  gvec[nd+a] = θ[a];              end
+        @inbounds for s in 1:nac; gvec[nd+na+s] = θact[s, k];     end
+        return gvec
+    end
+    Lk_at(k) = useplan ? _assemble!(fbuf, fplan, fillg!(k)) :
+                         _assemble(L_base, Ds, Gs, θ, @view(U[:, k]), Acts, @view(θact[:, k]))
+
     c = ComplexF64.(c0)
     Lc = similar(c)
     fb = _FallbackCache()
     cs = Vector{Vector{ComplexF64}}(undef, M + 1); cs[1] = copy(c)   # forward states c_0..c_M
     for k in 1:M
-        Lk = _assemble(L_base, Ds, Gs, θ, @view(U[:, k]), Acts, @view(θact[:, k]))
-        c = _expv_substep(Lk, c, h[k], Lc, krylov_m, fb, "grape-fwd")
+        c = _expv_substep(Lk_at(k), c, h[k], Lc, krylov_m, fb, "grape-fwd")
         cs[k+1] = copy(c)
     end
 
@@ -573,7 +602,7 @@ function _trajectory_gradient(basis, prob, L_base, Ds, Gs, θ, U, c0, ts, method
     gθact = zeros(Float64, nac, M)                                    # raw ∂J/∂(physical actuator value) per interval
     free = _free_rows(prob)
     for k in M:-1:1
-        Lk = _assemble(L_base, Ds, Gs, θ, @view(U[:, k]), Acts, @view(θact[:, k]))
+        Lk = Lk_at(k)
         # gradient contributions on interval k (λ is λ_k here, paired with c_k = cs[k+1])
         if method === :frechet
             for j in free
@@ -600,7 +629,8 @@ function _trajectory_gradient(basis, prob, L_base, Ds, Gs, θ, U, c0, ts, method
             end
         end
         # step the costate back one interval: λ_{k-1} = exp(h_k 𝓛_k)† λ_k (materialize the adjoint)
-        λ = _expv_substep(copy(Lk'), λ, h[k], Lc, krylov_m, fb, "grape-adj")
+        λ = _expv_substep(useplan ? _assemble!(abuf, aplan, gvec) : copy(Lk'),
+                          λ, h[k], Lc, krylov_m, fb, "grape-adj")
         λ .+= sources[k]                                              # inject running-cost source at state k (0 for terminal objectives)
     end
 
@@ -848,11 +878,20 @@ function _ness_objective(obj::StateOverlap, basis, css)
     f = dot(obj.target, css)
     return abs2(f), 2 * conj(f) .* conj.(obj.target)                        # J = |⟨t,c_ss⟩|², seed from dJ=2Re(f̄ df)
 end
+# OperatingPoint at the NESS: regulate each site's steady level ⟨ops[s]⟩_ss to its setpoint with the one-sided
+# barrier + anti-collapse variance (as in the trajectory objective). J = -cost(P), seed o = -Σ_s dg_s·cov_s so
+# dJ = Re(o^T dc) - the steady-state twin of the running OperatingPoint, for `ness_gradient` structural synthesis.
+function _ness_objective(obj::OperatingPoint, basis, css)
+    covs = [_obs_covector(basis, op) for op in obj.ops]
+    P = [real(sum(o .* css)) for o in covs]
+    g, dg = _opcost(obj, P)
+    o = zeros(ComplexF64, length(css))
+    for s in eachindex(covs); @. o += (-dg[s]) * covs[s]; end
+    return -g, o
+end
 
 """
     ness_gradient(basis, prob::ControlProblem; trace = 1.0) -> (; J, grad)
-
-!!! warning "Experimental"
 
 Objective value `J` at the non-equilibrium steady state `ρ_ss` of `𝓛(θ) = 𝓛_drift + Σ_a θ_a·G_a` (the drift
 from `prob.mod`, the structural terms `prob.structural`), and its gradient wrt the structural parameters `θ`
@@ -884,4 +923,75 @@ function ness_gradient(basis::RestrictedBasis, prob::ControlProblem; trace = 1.0
         grad[a] = -real(sum(λ .* g) - λ[id] * g[id])
     end
     return (; J, grad)
+end
+
+"""
+    floquet_gradient(basis, prob::ControlProblem, ts; trace = 1.0) -> (; J, grad)
+
+Objective value `J` at the PERIODICALLY-DRIVEN steady state (the Floquet NESS) of a `modulation` whose drives
+carry one period on the grid `ts`, and its gradient wrt BOTH the periodic pulse amplitudes `u_{j,k}` and the
+structural parameters `θ`, by the adjoint-state method. This is the steady-state twin of [`grape`]: where
+[`ness_gradient`] places a *static* `𝓛(θ)` steady state and [`grape`] optimizes a *finite-time* trajectory,
+`floquet_gradient` puts the *actual* periodic waveform at the steady operating point - it sees the within-period
+transients (e.g. J-driven leakage during a finite selective pulse) that a Floquet-averaged effective channel
+cannot.
+
+The one-period propagator is `U = P_M···P_1`, `P_k = exp(h_k 𝓛_k)`, `𝓛_k = 𝓛_base + Σ_j u_{j,k} Ds_j + Σ_a θ_a G_a`.
+The stroboscopic Floquet state is the fixed point `U c_ss = c_ss`, solved as `A c_ss = b` with `A = U - I`, the
+identity row replaced by the trace functional (as in [`ness_gradient`]/[`steady_state`]). The adjoint is
+`Aᵀ λ = ∂J/∂c_ss`; differentiating the one-period map gives `∂J/∂p = -Re(λᵀ (∂U/∂p) c_ss)` with the trace row
+dropped, which reduces by the forward states `c_{k-1}` and backward costates `μ_k = (P_M···P_{k+1})ᵀ λ` to a
+per-segment `-Re(μ_kᵀ (∂P_k/∂p) c_{k-1})`; each `∂P_k/∂p` is a Van Loan Fréchet derivative of the segment
+propagator. Dense (one matrix exp per segment plus a block exp per segment-parameter pair) - intended for the
+small moment-picture bases. Objective via the NESS objective path (`MaximizeExpectation`/`StateOverlap`/
+`OperatingPoint`). Actuators are not supported here; use periodic `drive`s and `structural` terms.
+"""
+function floquet_gradient(basis::RestrictedBasis, prob::ControlProblem, ts; trace = 1.0)
+    isempty(prob.actuators) ||
+        error("floquet_gradient: actuators are not supported; use periodic drives + structural terms")
+    L_base, Ds = _feedback_pieces(basis, prob.mod)
+    Gs = _lower_structural(basis, prob)
+    θ = Float64[v for (_, v) in prob.structural]
+    U = _initial_amplitudes(prob, ts)
+    M = length(ts) - 1
+    M >= 1 || error("floquet_gradient needs at least one period segment")
+    h = Float64[ts[k+1] - ts[k] for k in 1:M]
+    nd = length(Ds); na = length(Gs); n = length(basis)
+    id = lookup(basis, identity_label(basis))
+    id == 0 && error("floquet_gradient needs the identity (grade-0) element in the basis")
+    Dsd = [Matrix{ComplexF64}(D) for D in Ds]                 # dense drive/structural generators for the block exp
+    Gsd = [Matrix{ComplexF64}(G) for G in Gs]
+
+    Lk = [Matrix{ComplexF64}(_assemble(L_base, Ds, Gs, θ, @view U[:, k])) for k in 1:M]
+    Ps = [exp(h[k] .* Lk[k]) for k in 1:M]                    # P_k = exp(h_k 𝓛_k)
+    Umono = Matrix{ComplexF64}(I, n, n)
+    for k in 1:M; Umono = Ps[k] * Umono; end                  # one-period propagator U = P_M···P_1
+
+    A = Umono - I; A[id, :] .= 0; A[id, id] = hilbert_dim(basis)
+    b = zeros(ComplexF64, n); b[id] = trace
+    css = A \ b                                               # forward: the Floquet (stroboscopic) steady state
+    J, o = _ness_objective(prob.objective, basis, css)
+    λ = transpose(A) \ o                                      # adjoint fixed point
+
+    cb = Vector{Vector{ComplexF64}}(undef, M); cb[1] = css    # cb[k] = state entering segment k
+    for k in 2:M; cb[k] = Ps[k-1] * cb[k-1]; end
+    μ = Vector{Vector{ComplexF64}}(undef, M); μ[M] = λ        # μ[k] = (P_M···P_{k+1})ᵀ λ
+    for k in M-1:-1:1; μ[k] = transpose(Ps[k+1]) * μ[k+1]; end
+
+    Z = zeros(ComplexF64, n, n); v0 = zeros(ComplexF64, n)
+    dPc(k, G, v) = (exp([h[k] .* Lk[k]  h[k] .* G; Z  h[k] .* Lk[k]]) * vcat(v0, v))[1:n]  # (∂P_k/∂coeff)·v
+
+    gU = zeros(Float64, nd, M); gθ = zeros(Float64, na)
+    free = _free_rows(prob)
+    for k in 1:M
+        for j in free
+            d = dPc(k, Dsd[j], cb[k])
+            gU[j, k] = -real(sum(μ[k] .* d) - λ[id] * d[id])
+        end
+        for a in eachindex(Gsd)
+            d = dPc(k, Gsd[a], cb[k])
+            gθ[a] += -real(sum(μ[k] .* d) - λ[id] * d[id])
+        end
+    end
+    return (; J, grad = (; amplitudes = gU, params = gθ))
 end

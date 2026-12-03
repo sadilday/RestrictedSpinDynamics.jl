@@ -198,6 +198,30 @@ end
         @test_throws ArgumentError effective_liouvillian(b, L, restricted_basis(N, 2; parity = :odd))
     end
 
+    @testset "effective_liouvillian: generalized (Drazin) Schur complement for singular L_QQ" begin
+        N = 3; b = restricted_basis(N, N); kept = restricted_basis(N, 1)
+        g = [grade(p, N) for p in b.labels]; P = findall(<=(1), g); Q = findall(>(1), g)
+        # gapped L_QQ: the Drazin complement equals the ordinary inverse (effective_liouvillian default)
+        Hg = hamiltonian(zeeman(N, [3.0, -2.0, 1.0]), jcoupling(N, 1, 2, 4.0), jcoupling(N, 2, 3, 4.0))
+        Lg = Matrix(build_liouvillian(b, Hg; jumps = dissipator(decay(N, 1:N, 1.0), dephasing(N, 1:N, 0.7)),
+                                      check_sector = false))
+        @test effective_liouvillian(b, Lg, kept; generalized = true).L ≈
+              effective_liouvillian(b, Lg, kept).L atol = 1e-8
+        # singular L_QQ: relaxation on spin 1 only, spins 2,3 equivalent -> a decoherence-free mode in Q
+        Hs = hamiltonian(zeeman(N, [3.0, -1.0, -1.0]), jcoupling(N, 1, 2, 4.0), jcoupling(N, 1, 3, 4.0))
+        Ls = Matrix(build_liouvillian(b, Hs; jumps = dissipator(decay(N, [1], 0.6), dephasing(N, [1], 0.6)),
+                                      check_sector = false))
+        LPP = Ls[P, P]; LPQ = Ls[P, Q]; LQP = Ls[Q, P]; LQQ = Ls[Q, Q]
+        @test minimum(svdvals(LQQ)) < 1e-10                     # genuinely singular
+        Ldr = effective_liouvillian(b, Ls, kept; generalized = true).L
+        @test all(isfinite, Ldr)
+        # correctness, independent of the Drazin algorithm: matches the DC limit of the exact self-energy
+        Sig = LPQ * ((1e-6 * I - LQQ) \ LQP)                    # Σ(z) at small z (no pole here: obstruction ≈ 0)
+        @test isapprox(Ldr, LPP + Sig; atol = 5e-3)
+        # and it is NOT the Moore-Penrose complement (L is non-normal, so the inverse choice is physical)
+        @test opnorm(Ldr - (LPP - LPQ * pinv(LQQ) * LQP)) > 1e-3
+    end
+
     @testset "memory_kernel: exact (all poles) reproduces full propagation on P" begin
         N = 2; b = restricted_basis(N, N)
         H = hamiltonian(zeeman(N, [1.0, -1.0]), jcoupling(N, 1, 2, 2.0))
@@ -207,19 +231,41 @@ end
         c0full = zeros(ComplexF64, length(b)); c0full[Int[lookup(b, p) for p in kept.labels]] = c0P  # ρ_Q(0)=0
         ts = 0.0:0.3:3.0; obs = ["Iz" => spin_op(N, N, 3), "Ix" => spin_op(N, 1, 1)]
         rfull = propagate(b, L, c0full, ts; observables = obs)
-        mk = memory_kernel(b, L, kept)                                  # npoles = :all
+        mk = memory_kernel(b, L, kept)                                  # rank = :all (exact)
         rmk = propagate(mk, c0P, ts; observables = obs)
         @test maximum(abs.(rmk.traces["Iz"] .- rfull.traces["Iz"])) < 1e-9
         @test maximum(abs.(rmk.traces["Ix"] .- rfull.traces["Ix"])) < 1e-9
         nQ = length(b) - length(kept)
         @test size(mk.M, 1) == length(kept) * (1 + nQ) + nQ      # [ρ_P; σ_1..σ_nQ; p_1..p_nQ]
         # reduced model: smaller, runs, stays real (conjugate-closed pole set)
-        mkr = memory_kernel(b, L, kept; npoles = 2)
+        mkr = memory_kernel(b, L, kept; rank = 2)
         @test size(mkr.M, 1) < size(mk.M, 1)
         rr = propagate(mkr, c0P, ts; observables = obs)
         @test length(rr.ts) == length(ts)
         @test maximum(abs.(imag.(rr.traces["Iz"]))) < 1e-6
         @test_throws ArgumentError memory_kernel(b, L, restricted_basis(N, 2; parity = :odd))   # identity must be kept
+    end
+
+    @testset "memory_kernel: balanced residualization (DC-matched, Hankel-bounded reduced memory)" begin
+        N = 3; b = restricted_basis(N, N); kept = restricted_basis(N, 1)
+        H = hamiltonian(zeeman(N, [2.0, -1.0, 0.5]), jcoupling(N, 1, 2, 1.5))
+        L = build_liouvillian(b, H; jumps = dissipator(decay(N, 1:N, 8.0), dephasing(N, 1:N, 6.0)))  # deeply Markovian -> reducible
+        c0P = state(kept, polarized([1], :z))
+        ts = 0.0:0.2:3.0; obs = ["Iz" => spin_op(N, N, 3), "Ix" => spin_op(N, 1, 1)]
+        ref = propagate(memory_kernel(b, L, kept), c0P, ts; observables = obs)        # exact (all poles)
+        hi = memory_kernel(b, L, kept; method = :balanced, rank = 60)                 # clamps to the minimal order
+        rhi = propagate(hi, c0P, ts; observables = obs)
+        @test maximum(abs.(rhi.traces["Iz"] .- ref.traces["Iz"])) < 1e-6             # full-order balanced == exact
+        @test maximum(abs.(rhi.traces["Ix"] .- ref.traces["Ix"])) < 1e-6
+        lo = memory_kernel(b, L, kept; method = :balanced, rank = 6)
+        @test size(lo.M, 1) == length(kept) + 6                                       # enlarged generator [ρ_P; ξ]
+        @test isfinite(hi.error_bound) && isfinite(lo.error_bound) && hi.error_bound >= 0
+        @test hi.error_bound <= lo.error_bound + 1e-9                                 # 2 Σσ tail tightens with order
+        rlo = propagate(lo, c0P, ts; observables = obs)
+        @test abs(rlo.traces["Iz"][end] - ref.traces["Iz"][end]) < 1e-2              # DC-matched: steady state preserved
+        tolr = memory_kernel(b, L, kept; method = :balanced, tol = 1e-6)             # tol picks the minimal order
+        @test tolr.error_bound <= 1e-6 + 1e-12
+        @test_throws ArgumentError memory_kernel(b, L, kept; method = :balanced)      # needs rank or tol
     end
 
     @testset "memory_kernel: inhomogeneity carries an initially populated complement (ρ_Q(0) ≠ 0)" begin
@@ -476,6 +522,34 @@ end
         for s in 1:2, (a, m) in axes
             @test real(expect(basis, cp, spin_op(N, s, a))) ≈ real(tr(ρt * site_embed(m, s, N, 2))) atol = 1e-9
         end
+    end
+end
+
+@testset "chunked (threaded) assembly is bitwise-identical to serial" begin
+    N = 4
+    b = restricted_basis(N, 3)
+    H = hamiltonian(jcoupling(N, 1, 2, 5.0), jcoupling(N, 2, 3, 2.0), zeeman(N, [10.0, 12.0, 9.0, 7.5]))
+    jm = vcat(dissipator(decay(N, 1:N, 0.3)), [(collective_pm(N, 1:N, -1), 0.7)])
+    Lser = build_liouvillian(b, H; jumps = jm, check_sector = false, _nchunks = 1)
+    for nc in (2, 3, 7)
+        Lchunk = build_liouvillian(b, H; jumps = jm, check_sector = false, _nchunks = nc)
+        @test Lchunk == Lser            # sparse == is structure + values, i.e. bitwise
+    end
+
+    # ladder (weight-sector) method: same guarantee (weight-conserving generator, w = 0 sector)
+    bw = restricted_basis(N, 3; weight = 0)
+    jw = [(collective_pm(N, 1:N, -1), 0.3), (spin_op(N, 1, 3), 0.2)]
+    Lwser = build_liouvillian(bw, H; jumps = jw, _nchunks = 1)
+    for nc in (2, 5)
+        @test build_liouvillian(bw, H; jumps = jw, _nchunks = nc) == Lwser
+    end
+
+    # tensor method: spin-1/2 radix twin of the Pauli system
+    bt = restricted_basis(N, 2; radix = 2)
+    Ht = hamiltonian(N, 2; freqs = [10.0, 12.0, 9.0, 7.5], couplings = [(1, 2, 5.0), (2, 3, 2.0)])
+    Ltser = build_liouvillian(bt, Ht; check_sector = false, _nchunks = 1)
+    for nc in (2, 5)
+        @test build_liouvillian(bt, Ht; check_sector = false, _nchunks = nc) == Ltser
     end
 end
 

@@ -424,8 +424,8 @@ end
 Whether a Lindblad dissipator (a list of `(jump_operator, rate)` pairs) is invariant under `sym`. A jump
 SET can be symmetric even when its members are not (`{σ⁺_s : s ∈ class}` maps onto itself under a site
 permutation), so this holds iff every generator permutes the `(operator, rate)` multiset onto itself (rates
-matched with `≈`). Strictly weaker than per-jump invariance, which a symmetric `build_liouvillian` still
-requires today, so this predicate is for analysis, not yet a licence to pass a per-site jump set.
+matched with `≈`). Strictly weaker than per-jump invariance, and sufficient for a symmetric `build_liouvillian` (the
+orbit-row assembly only needs the summed dissipator to commute with the group); `check_sector_closure` uses it.
 """
 function is_invariant(sym::AbstractSpinSymmetry, jumps::AbstractVector)
     isempty(jumps) && return true

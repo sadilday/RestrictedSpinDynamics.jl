@@ -37,7 +37,7 @@ summary: peak mz=1.5  drift=0.0  wall=0.42 s
 
 `verbose` accepts:
 
-- `false` (default): silent, today's behaviour.
+- `false` (default): silent.
 - `:summary`: banner + system / basis / Liouvillian blocks + a final summary line. No per-step output.
 - `:full` (or `true`): everything in `:summary` plus per-section timings and a throttled per-step progress
   line, and it turns the trace-drift canary on so the reported `drift` is meaningful.

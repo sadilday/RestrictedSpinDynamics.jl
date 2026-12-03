@@ -11,7 +11,7 @@
 # Roadmap: a high-frequency Floquet / van-Vleck effective Hamiltonian is the next planned layer, the coherent
 # non-stroboscopic complement of the AHT Magnus series for continuous periodic drive.
 
-using LinearAlgebra: eigen, Hermitian, norm
+using LinearAlgebra: eigen, Hermitian, norm, cond
 
 # orthonormal bases (columns) of the ground / excited manifolds of a Hermitian projector P (eigenvalues 0/1).
 function _manifold_bases(P::AbstractMatrix)
@@ -51,10 +51,6 @@ fast (`‖V‖` small against its gap/decay); dense (small `N`), like the `AHT` 
 
 The two agree to 2nd order. This is adiabatic elimination by Hilbert *manifold*; [`effective_liouvillian`](@ref)
 is the related Liouville-space fold by correlation *grade* in the sparse Pauli basis.
-
-!!! warning "Experimental"
-    One of the effective-generator reductions (with [`effective_liouvillian`](@ref)); not covered by the v1
-    stability guarantee.
 
 # Examples
 ```jldoctest
@@ -107,7 +103,11 @@ function _ae_hilbert(N, H, jumps, Gm, E, tol, radix)
             dL = _ae_dense(Lk, N, radix); Hnh .-= (0.5im * float(r)) .* (dL' * dL)
         end
     end
-    W  = inv(E' * Hnh * E)                 # invert H_nj on the excited manifold (errors if singular)
+    Hnj = E' * Hnh * E
+    cond(Hnj) > 1e12 && @warn "adiabatic_elimination(:hilbert): the excited no-jump Hamiltonian is " *
+        "near-singular (cond ≈ $(round(cond(Hnj); sigdigits = 2))); the effective model may be inaccurate " *
+        "(marginal adiabatic regime / weak decay)."
+    W  = inv(Hnj)                          # invert H_nj on the excited manifold (errors if singular)
     Vp = E' * Hm * Gm                      # V₊ : ground -> excited
     Vm = Gm' * Hm * E                      # V₋ : excited -> ground  (= Vp')
     Hg = Gm' * Hm * Gm
@@ -148,5 +148,8 @@ function _ae_liouville(N, H, jumps, Gm, E, radix)
     pidx = [a + (b - 1) * d for b in 1:dg for a in 1:dg]       # ground-ground operators = the kept P subspace
     qidx = setdiff(1:D, pidx)
     Lpp = Lmat[pidx, pidx]; Lpq = Lmat[pidx, qidx]; Lqp = Lmat[qidx, pidx]; Lqq = Lmat[qidx, qidx]
-    return (; liouvillian = Lpp - Lpq * (Lqq \ Lqp), ops = Gm)
+    Y = Lqq \ Lqp
+    all(isfinite, Y) || error("adiabatic_elimination(:liouville): the excited block QℒQ is singular (an " *
+        "undamped / decoherence-free mode in the eliminated manifold); keep that mode in `ground`, or use `space = :hilbert`.")
+    return (; liouvillian = Lpp - Lpq * Y, ops = Gm)
 end

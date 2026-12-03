@@ -176,4 +176,61 @@ end
     end
 end
 
+@testset "op_scale completes the operator algebra" begin
+    A = spin_op(3, 1, 3)
+    @test op_scale(A, 2.0) == op_add(A, A)
+    @test op_scale(A, 0.5 + 0.5im)[first(keys(A))] == (0.5 + 0.5im) * first(values(A))
+    B = op_add(collective_pm(3, 1:3, -1), op_scale(spin_op(3, 1, 3), 0.3))   # the Kossakowski-mix idiom
+    zkey = first(keys(spin_op(3, 1, 3)))
+    @test B[zkey] == 0.3 * spin_op(3, 1, 3)[zkey]
+end
+
+@testset "IK topology bases match spynach-verified dimensions" begin
+    # reference dimensions measured from spynach 0.7.0 (the Python Spinach kernel) on the same graphs;
+    # the strychnine gate (5764 labels == spynach IK-1 level 3) runs in benchmark/spynach/.
+    chainJ(N) = [abs(i - j) == 1 ? 7.0 : 0.0 for i in 1:N, j in 1:N]
+    starJ(N) = [(i == 1 || j == 1) && i != j ? 7.0 : 0.0 for i in 1:N, j in 1:N]
+    @test length(ik_labels(6, chainJ(6); scheme = :IK1, inter_level = 2)) == 64
+    @test length(ik_labels(6, chainJ(6); scheme = :IK1, inter_level = 3)) == 208
+    @test length(ik_labels(6, chainJ(6); scheme = :IK2)) == 208
+    @test length(ik_labels(5, starJ(5); scheme = :IK1, inter_level = 2)) == 52
+    @test length(ik_labels(5, starJ(5); scheme = :IK1, inter_level = 3)) == 268
+    @test length(ik_labels(5, starJ(5); scheme = :IK2)) == 1024          # full 4^5: one closed neighbourhood
+    # IK-0 is plain grade truncation
+    @test length(ik_labels(4, chainJ(4); scheme = :IK0, inter_level = 3)) == length(restricted_basis(4, 3))
+    # the basis wrapper carries the right grade cap and every label is indexed
+    b = ik_basis(6, chainJ(6); scheme = :IK1, inter_level = 3)
+    @test length(b) == 208 && b.kmax == 3
+    @test all(lookup(b, p) != 0 for p in b.labels)
+    # a propagation smoke run on the IK basis (same API surface as any other basis)
+    H = hamiltonian(6; freqs = collect(1.0:6.0), couplings = [(i, i + 1, 7.0) for i in 1:5])
+    L = build_liouvillian(b, H; check_sector = false)
+    r = propagate(b, L, state(b, polarized(1:6, :x)), 0.0:0.01:0.05; observables = total_spin_op(6, 1))
+    @test length(r.traces["obs1"]) == 6 && all(isfinite, real.(r.traces["obs1"]))
+    # dense-graph safety: the enumeration budget aborts instead of blowing up
+    denseJ = [i == j ? 0.0 : 1.0 for i in 1:12, j in 1:12]
+    @test_throws ArgumentError ik_labels(12, denseJ; scheme = :IK2, max_dim = 10_000)
+
+    # weight composition: the IK rule in one coherence-order block (ladder representation)
+    bw6 = ik_basis(6, chainJ(6); scheme = :IK1, inter_level = 3, weight = -1)
+    @test bw6.sector == -1 && all(lweight(p) == -1 for p in bw6.labels)
+    # independent construction: the w = -1 grade-3 ladder sector filtered by IK supports
+    ref = Set(p for p in restricted_basis(6, 3; weight = -1).labels
+              if p in Set(ik_labels(6, chainJ(6); scheme = :IK1, inter_level = 3, weight = -1)))
+    @test Set(bw6.labels) == ref && length(bw6) == 48
+    # the composed block evaluates the SAME IK-truncated FID (weight-conserving H, +x start, L+- detection)
+    H4 = hamiltonian(4; freqs = [1.0, 2.0, 3.0, 4.0], couplings = [(i, i + 1, 7.0) for i in 1:3])
+    obs4 = ["mx" => total_spin_op(4, 1), "my" => total_spin_op(4, 2)]
+    ts4 = collect(0.0:0.002:0.1)
+    function ikfid(b)
+        L = build_liouvillian(b, H4; check_sector = false)
+        c0 = Vector{ComplexF64}(product_state_coeffs(b; mags = [(0.5, 0.0, 0.0) for _ in 1:4]))
+        r = propagate(b, L, c0, ts4; observables = obs4)
+        return r.traces["mx"] .+ im .* r.traces["my"]
+    end
+    f1 = ikfid(ik_basis(4, chainJ(4); scheme = :IK1, inter_level = 3))
+    f2 = ikfid(ik_basis(4, chainJ(4); scheme = :IK1, inter_level = 3, weight = -1))
+    @test maximum(abs, f1 .- f2) < 1e-12 * maximum(abs, f1)
+end
+
 end
