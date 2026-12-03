@@ -134,6 +134,13 @@ end
         # two protons 2 Å apart ≈ 15 kHz dipolar constant
         γH = 2.675e8
         @test isapprox(dipolar_constant((0.,0.,0.), (0.,0.,2.), γH, γH), 1.5e4; rtol=0.05)
+        # dipole-dipole cross-correlation P2(cosθ): parallel 1, perpendicular -1/2, magic angle 0
+        @test dd_cross_correlation((0.,0.,1.), (0.,0.,3.)) ≈ 1.0
+        @test dd_cross_correlation((0.,0.,1.), (1.,0.,0.)) ≈ -0.5
+        @test abs(dd_cross_correlation((0.,0.,1.), (1.,0.,1/tan(acos(1/sqrt(3)))))) < 1e-12
+        @test dd_cross_correlation((0.,0.,1.), (-1.,0.,-1.)) ≈ dd_cross_correlation((0.,0.,1.), (1.,0.,1.))
+        cc = [(0.,0.,0.), (0.,0.,2.), (1.,1.,0.)]
+        @test dd_cross_correlation(cc, (1,2), (1,3)) ≈ dd_cross_correlation(cc[2] .- cc[1], cc[3] .- cc[1])
         # the coherent dipolar Hamiltonian is S_z-conserving (weight 0) ⇒ sector-compatible
         H = dipolar_hamiltonian(N, [(0.,0.,0.), (0.,0.,2.)]; gammas=[γH, γH])
         @test spin_weight(H, N) == 0

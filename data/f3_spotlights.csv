@@ -1,0 +1,9 @@
+# F3 spotlights: the reduction stack on real systems. sabre_relay = mu2-bridge hydride pair + 15N pyrazine relay
+# (5 spins, grade 2); clusters_hero = 8x 3-clusters N=24 local (grade 3, from adaptive benchmark)
+system,reduction,dim,compression
+sabre_relay,full,106,1.00
+sabre_relay,symmetry,73,1.45
+sabre_relay,reachable,27,3.93
+sabre_relay,observable,26,4.08
+clusters_hero,full,57205,1.00
+clusters_hero,reachable,16,3575.31

@@ -135,7 +135,66 @@ function dense_operator(op::AbstractDict{<:AnyTensor,ComplexF64}, N::Int, radix)
     return M
 end
 
+"Truncated single-mode annihilation matrix on a Fock space of dimension `ncut+1`: `a|n> = √n |n-1>`."
+function _fock_annihilation(ncut::Int)
+    d = ncut + 1
+    A = zeros(ComplexF64, d, d)
+    for n in 1:ncut
+        A[n, n + 1] = sqrt(n)        # <n-1|a|n> = √n
+    end
+    return A
+end
 
+"""
+    dense_operator(op::BosonDict, N; ncut) -> Matrix{ComplexF64}
+
+Render a normal-ordered bosonic operator (a [`BosonDict`](@ref) over [`BosonLabel`](@ref), `Σ c·∏ₖ
+a†ₖ^{mₖ} aₖ^{nₖ}`) to its exact `(ncut+1)^N × (ncut+1)^N` Fock matrix on `N` modes, each truncated at
+`ncut` photons. Per mode `k` the monomial factor is `(a†)^{mₖ} (a)^{nₖ}` (creation on the left, matching
+the normal order); the factors `kron` across modes. The finite-dimensional *representation* of the
+symbolic boson algebra, the exact-Fock twin of the Pauli/tensor `dense_operator`, used by the exact-Fock
+engine and small-system readout.
+
+# Examples
+```jldoctest
+julia> round.(Int, real(diag(dense_operator(bnumber(1), 1; ncut = 3))))   # a†a → diag(0,1,2,3)
+4-element Vector{Int64}:
+ 0
+ 1
+ 2
+ 3
+```
+"""
+function dense_operator(op::BosonDict, N::Int; ncut::Int)
+    d = ncut + 1
+    A = _fock_annihilation(ncut)
+    Ad = collect(A')                                  # a† = (a)†
+    Ipow = Matrix{ComplexF64}(I, d, d)
+    D = d^N
+    M = zeros(ComplexF64, D, D)
+    for (label, c) in op
+        factors = ntuple(N) do k
+            m, n = bget(label, k)
+            (m == 0 && n == 0) ? Ipow : (Ad^m) * (A^n)
+        end
+        M .+= c .* reduce(kron, factors)
+    end
+    return M
+end
+
+"""
+    dense_operator(op::SpinBosonDict, nspin, nmode; ncut) -> sparse matrix
+
+Render a mixed spin-boson operator (a [`SpinBosonDict`](@ref), `Σ c·(ladder string) ⊗ ∏ₖ a†ₖ^{mₖ} aₖ^{nₖ}`)
+to its exact `(ncut+1)^nmode·2^nspin` matrix. Convenience for a uniform cutoff; it builds a
+[`FockSpinSpace`](@ref) and delegates to `dense_operator(op, s)`, so the factor order is modes ⊗ spins
+(matching the `FockSpinSpace` layout and the exact-Fock engine).
+"""
+dense_operator(op::SpinBosonDict, nspin::Int, nmode::Int; ncut::Int) =
+    dense_operator(op, FockSpinSpace(fill(ncut, nmode), nspin))
+
+"Render a [`FermionDict`](@ref) to its dense `2^N × 2^N` matrix via the [`jordan_wigner`](@ref) image."
+dense_operator(op::FermionDict, N::Int) = dense_operator(jordan_wigner(op, N), N)
 
 """
     singlet_coeffs(basis, i, j) -> Vector{ComplexF64}
@@ -540,6 +599,9 @@ function total_spin_op(N::Int, axis, radix::_RadixArg; spins = 1:N)
 end
 
 op_add(A::TensorDict{B}, C::TensorDict{B}) where {B} = mergewith(+, A, C)   # TensorDict op_add (used by hamiltonian)
+op_add(A::BosonDict, B::BosonDict) = mergewith(+, A, B)                     # bosonic op_add (used by hamiltonian)
+op_add(A::SpinBosonDict, B::SpinBosonDict) = mergewith(+, A, B)             # spin-boson op_add
+op_add(A::FermionDict, B::FermionDict) = mergewith(+, A, B)                 # fermionic op_add
 
 # Product-state initial conditions and collective operators.
 
@@ -756,6 +818,35 @@ end
 op_add(A::Dict{L,ComplexF64}, B::Dict{L,ComplexF64}) where {L<:SparsePauliLabel} = mergewith(+, A, B)
 op_add(A::Dict{L,ComplexF64}, B::Dict{L,ComplexF64}) where {L<:SparseSpinTensorLabel} = mergewith(+, A, B)
 
+# Canonical `observables` form: a vector of `name => operator` pairs. Bare operators are also accepted
+# and auto-named ("obs1", "obs2", ... in argument order), as are a single pair, a single operator, and a
+# name => op mapping. Every observables-consuming surface normalizes through this first; pairs pass
+# through unchanged, so existing names (String or Symbol) and result-trace keys are unaffected.
+function _obs_pairs(observables)
+    observables isa Pair && return [observables]
+    observables isa AbstractDict{<:Any,ComplexF64} && return ["obs1" => observables]   # one operator dict
+    observables isa AbstractDict && return collect(observables)                        # name => op mapping
+    observables isa AbstractVecOrMat{<:Number} && return ["obs1" => observables]       # one covector/matrix
+    return [o isa Pair ? o : "obs$(i)" => o for (i, o) in enumerate(observables)]
+end
+
+"""
+    op_scale(A, c) -> operator dict
+
+Scalar multiple `c * A` of an operator dict, for any representation (`PauliDict`, `TensorDict`,
+`BosonDict`, `SpinBosonDict`, `FermionDict`, and the sparse `N > 64` labels). Completes the operator
+algebra alongside [`op_add`](@ref) and [`op_mult`](@ref), e.g. a Kossakowski-style mixed jump
+`op_add(collective_pm(N, 1:N, -1), op_scale(spin_op(N, 1, 3), 0.3))`.
+
+# Examples
+```jldoctest
+julia> op_scale(spin_op(2, 1, 3), 2.0) == op_add(spin_op(2, 1, 3), spin_op(2, 1, 3))
+true
+```
+"""
+op_scale(A::AbstractDict{K,ComplexF64}, c::Number) where {K} =
+    Dict{K,ComplexF64}(k => ComplexF64(c) * v for (k, v) in A)
+
 const _DIP_HZ = 1.6784e-12   # (μ0/4π)·ħ/(2π): b_ij in Hz for γ in rad/s/T, r in Å
 _dist(a, b) = sqrt((a[1]-b[1])^2 + (a[2]-b[2])^2 + (a[3]-b[3])^2)
 
@@ -772,5 +863,29 @@ julia> round(dipolar_constant((0.0,0.0,0.0), (0.0,0.0,2.0), 2.675e8, 2.675e8) / 
 ```
 """
 dipolar_constant(ri, rj, γi, γj) = _DIP_HZ * γi * γj / _dist(ri, rj)^3
+
+"""
+    dd_cross_correlation(coords, (i, j), (k, l)) -> Float64
+    dd_cross_correlation(r_ij, r_kl) -> Float64
+
+Angular cross-correlation coefficient of two dipolar couplings under isotropic rigid-body tumbling,
+`P2(cos θ) = (3cos²θ - 1)/2`, where θ is the angle between the internuclear vectors `r_ij = coords[j] - coords[i]`
+and `r_kl = coords[l] - coords[k]`. It is the off-diagonal entry `ρ` of the correlation matrix passed to
+[`kossakowski_matrix`](@ref): parallel vectors give 1, perpendicular give -1/2, the magic angle gives 0.
+The result does not depend on the direction of either vector or on its length; take the 1/r³ amplitudes
+from [`dipolar_constant`](@ref).
+
+# Examples
+```jldoctest
+julia> dd_cross_correlation([(0.0,0.0,0.0), (0.0,0.0,1.0), (1.0,0.0,0.0)], (1, 2), (1, 3))   # perpendicular
+-0.5
+```
+"""
+function dd_cross_correlation(u, w)
+    c = (u[1]*w[1] + u[2]*w[2] + u[3]*w[3]) / (_dist(u, (0, 0, 0)) * _dist(w, (0, 0, 0)))
+    return (3c^2 - 1) / 2
+end
+dd_cross_correlation(coords, p::Tuple{Int,Int}, q::Tuple{Int,Int}) =
+    dd_cross_correlation(coords[p[2]] .- coords[p[1]], coords[q[2]] .- coords[q[1]])
 
 

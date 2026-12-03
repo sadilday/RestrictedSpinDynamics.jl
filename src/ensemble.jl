@@ -75,6 +75,7 @@ end
 # engine behind `propagate(basis, ens::Ensemble, ...)` / `propagate_ensemble`
 function _propagate_ensemble(basis::RestrictedBasis, ens::Ensemble, c0, ts;
                              observables, backend = :cpu, precision = :double)
+    observables = _obs_pairs(observables)
     d, M = ens.d, ens.M
     tgrid = collect(float.(ts))
     @assert issorted(tgrid) "ts must be sorted"
@@ -84,7 +85,12 @@ function _propagate_ensemble(basis::RestrictedBasis, ens::Ensemble, c0, ts;
         error("propagate_ensemble requires a uniform ts grid (constant dt)")
 
     C0 = _ensemble_initial(c0, d, M)
-    Ps = [exp(dt .* ens.Ls[m]) for m in 1:M]          # exact per-block propagators, built ahead of the loop
+    # exact per-block propagators, built ahead of the loop: the O(M d^3) setup hotspot, threaded (disjoint
+    # slots; BLAS pinned to one thread inside the region)
+    Ps = Vector{Matrix{ComplexF64}}(undef, M)
+    _with_blas1() do
+        _foreach_chunked(m -> (Ps[m] = exp(dt .* ens.Ls[m])), M)
+    end
     obsprep = [(name, _obs_gather(basis, op)) for (name, op) in observables]
     obsdense = [(name, _dense_obs(idxs, cfs, d)) for (name, (idxs, cfs)) in obsprep]
 
@@ -96,30 +102,52 @@ function _propagate_ensemble(basis::RestrictedBasis, ens::Ensemble, c0, ts;
     return _ensemble_cpu(Ps, C0, tgrid, obsdense, ens.weights)
 end
 
+# Per-block propagator application Cnext[:, m] = Ps[m] * C[:, m], threaded over ordered block chunks.
+# A function barrier, deliberately: the caller swaps (C, Cnext) each step, and a closure over reassigned
+# locals boxes them (dynamic dispatch + per-block view allocation on the hot loop).
+function _step_blocks!(Cnext::Matrix{ComplexF64}, C::Matrix{ComplexF64}, Ps::Vector{Matrix{ComplexF64}})
+    M = length(Ps)
+    if Threads.nthreads() == 1 || M < 4
+        @inbounds for m in 1:M
+            mul!(view(Cnext, :, m), Ps[m], view(C, :, m))
+        end
+    else
+        _with_blas1() do
+            @sync for r in _chunk_ranges(M, 4 * Threads.nthreads())
+                Threads.@spawn @inbounds for m in r
+                    mul!(view(Cnext, :, m), Ps[m], view(C, :, m))
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function _ensemble_cpu(Ps, C0, tgrid, obsdense, w)
     d, M = size(C0); nT = length(tgrid)
     C = copy(C0)
+    Cnext = similar(C)
     traces   = Dict(name => zeros(ComplexF64, nT) for (name, _) in obsdense)
     perblock = Dict(name => zeros(ComplexF64, M, nT) for (name, _) in obsdense)
-    tmp = Vector{ComplexF64}(undef, d)
+    # readout as one gemm per sample (mirrors the GPU path): OV (nobs x d) * C (d x M) -> V (nobs x M)
+    nobs = length(obsdense)
+    OV = Matrix{ComplexF64}(undef, nobs, d)
+    for (i, (_, ov)) in enumerate(obsdense)
+        OV[i, :] .= ov
+    end
+    V = Matrix{ComplexF64}(undef, nobs, M)
     for j in 1:nT
-        for (name, ov) in obsdense
-            acc = 0.0 + 0im
+        mul!(V, OV, C)
+        for (i, (name, _)) in enumerate(obsdense)
+            pb = perblock[name]
             @inbounds for m in 1:M
-                v = 0.0 + 0im
-                for i in 1:d
-                    v += ov[i] * C[i, m]
-                end
-                perblock[name][m, j] = v
-                acc += w[m] * v
+                pb[m, j] = V[i, m]
             end
-            traces[name][j] = acc
+            traces[name][j] = dot(w, @view V[i, :])   # w real, so dot == Σ w_m V_m
         end
-        if j < nT
-            @inbounds for m in 1:M
-                mul!(tmp, Ps[m], @view C[:, m])
-                C[:, m] .= tmp
-            end
+        if j < nT   # per-block propagator step (distinct Ps[m] forbid a single gemm); disjoint columns
+            _step_blocks!(Cnext, C, Ps)
+            C, Cnext = Cnext, C
         end
     end
     return (ts = tgrid, traces = traces, per_block_traces = perblock, drift = 0.0)

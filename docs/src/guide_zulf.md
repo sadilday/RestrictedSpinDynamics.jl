@@ -6,8 +6,8 @@ general NMR simulation relies on fail here, each with its own ZULF replacement.
 
 ## The High-Field Assumptions and Their Replacements
 
-At high field `ω_0 ≫ J`, so every coupling is a perturbation on the Zeeman term. At ZULF that ordering inverts
-and each high-field shortcut breaks:
+Almost everything that makes general NMR simulation cheap follows from Zeeman dominance, so at ZULF the
+shortcuts fail together, four at once:
 
 | High-field assumption | Fails because | ZULF replacement |
 |:---|:---|:---|
@@ -16,21 +16,24 @@ and each high-field shortcut breaks:
 | Zeeman-secular relaxation | the eigenbasis is the coupling's | eigenbasis [`redfield_jumps`](@ref) |
 | RWA (Tavis-Cummings) | collective `g` rivals `ω_0` | keep the counter-rotating terms |
 
-The eigenstates are now the full coupling Hamiltonian's (the singlet/triplet manifold of a pair, total spin
-`F` for a group), so which transitions appear follows the total-spin states, not high-field selection rules.
+These are four faces of one fact: the eigenstates are no longer set by the field but by the full coupling
+Hamiltonian, the singlet/triplet manifold of a pair or the total-spin `F` states of a group. Everything below
+follows from it. Which transitions appear is read from the total-spin states, not high-field selection rules;
+relaxation is built in the coupling's eigenbasis, not the Zeeman frame; and the blocking symmetry is total
+spin, not `S_z`. The sections that follow develop those replacements in turn.
 
 ## Full Isotropic Couplings
 
-Use the full isotropic coupling [`jcoupling`](@ref) (`2π J I_i·I_j = 2π J (XX + YY + ZZ)/4`), not the secular
-[`ising`](@ref) (`ZZ` only). The secular truncation that makes `ising` valid requires `|Δω| ≫ J`, which fails
-at ZULF: at zero field a J-coupled pair is a singlet/triplet system, and only the full dot coupling captures
-the singlet/triplet mixing that drives the dynamics.
+The dynamics at zero field is the coherent mixing of singlet and triplet, and only the full isotropic coupling
+[`jcoupling`](@ref) (`2π J I_i·I_j = 2π J (XX + YY + ZZ)/4`) carries it. The secular [`ising`](@ref) form keeps
+the `ZZ` part alone and drops the flip-flop terms that do the mixing; those are negligible only while
+`|Δω| ≫ J`, exactly the condition ZULF gives up.
 
 ```julia
 using RestrictedSpinDynamics
 
 N = 2
-H = hamiltonian(jcoupling(N, 1, 2, 5.0))          # 2π·5 Hz isotropic coupling; NOT ising
+H = hamiltonian(jcoupling(N, 1, 2, 5.0))          # 2π·5 Hz isotropic coupling; not Ising
 basis = restricted_basis(N, N)                    # strong coupling populates grade 2, so keep it
 L = build_liouvillian(basis, H)
 c0 = state(basis, singlet(1, 2))                  # parahydrogen singlet order
@@ -179,8 +182,8 @@ magnitude sqrt(Mx^2 + My^2) carries the J-split proton-Larmor multiplet; longitu
 lower set. The structure grows richer from 15NH4+ through spin-1 14N to 14NH2D2+.
 
 The two figures and their data (`data/zulf_spectra/ammonium.csv` for the zero-field series and
-`ammonium_vector.csv` for the vector readout) are produced by the ammonium ZULF script in the repository's
-`scripts/` tree.
+`ammonium_vector.csv` for the vector readout) are produced by `scripts/jcoupling/zulf_ammonium.jl` in the
+repository.
 
 ## Strong Collective Coupling
 
@@ -212,4 +215,6 @@ SABRE as a two-compartment dissolution / re-association network built from [`exc
 `symmetry` reduction through it, or restrict per piecewise-constant segment. To map transfer against field (a
 SABRE-SHEATH or level-anti-crossing profile), sweep the generator with [`sweep_field`](@ref) and a
 [`steady_state`](@ref) readout: `make_L(B)` rebuilds the `J`-coupled drift with its field-dependent Zeeman plus
-the exchange jumps at each point.
+the exchange jumps at each point. The sweep threads by default; near a threshold where cold solves
+critically slow, serialize and warm-start each point instead (`threaded = false`, `x0 = prev`), as described
+on [Time Propagation](@ref).

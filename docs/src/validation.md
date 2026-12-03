@@ -54,7 +54,8 @@ collective superradiant burst.
 
 **(a)** Rabi nutation and free precession on the analytic curve. **(b)** The AB strong-coupling stick spectrum
 at the analytic frequencies. **(c)** The NOE enhancement eta vs w0*tauc, with its +1/2 maximum and sqrt(5)/2
-null. **(d)** Superradiant bursts, peak growing and delay shortening with spin number.
+null. **(d)** Superradiant bursts from a weakly tipped state, peak growing superlinearly with spin number
+(the fully-inverted `ln(N)/N` delay law is validated under [Dicke Superradiance](@ref) below).
 
 In the NOE panel the steady-state enhancement `eta = sigma/rho` traces the full Solomon dependence on
 `w0*tauc`, hitting the extreme-narrowing maximum of `+1/2` and the characteristic null at
@@ -93,7 +94,7 @@ squeezing time, N^(-2/3). **(c)** Grade demand. **(d)** The squeezing dip (dB) d
 
 Because the squeezing is built from collective second moments and the state stays permutation-symmetric, a
 fixed low grade reproduces the exact optimum across the whole range: the squeezing parameter matches the
-analytic `xi^2` to `8.5e-7`. The grade-demand panel also marks the floor below which a second-moment closure
+analytic `xi^2` to `8.5e-7`. The grade-demand panel also marks the floor below which a second-moment truncation
 turns unphysical (`xi^2 < 0`): the useful squeezing lives above it.
 
 ## Polarization Transfer
@@ -105,10 +106,10 @@ floor), so a grade-2 free pool cannot carry it. A Landau-Zener field ramp throug
 crossing transfers polarization in the adiabatic limit and leaves it untouched in the diabatic one. This is
 the same level-anti-crossing mechanism behind low-field SABRE transfer, in its cleanest two-spin form.
 
-The same sequence engine runs the full `noesygpph` 2D NOESY program on 22-spin strychnine (a
-`256 x 1024` phase-cycled acquisition with a z-filter and 400 ms of relaxation mixing) and stays stable and
-physical across the whole program. Its transfer is gated against the Solomon `exp(-R*tmix)` matrix on a
-subcluster to `6.9e-4`; the worked spectrum is in [Reachability, Control, and the Adaptive Basis](@ref).
+The same sequence engine runs the full `noesygpph` 2D NOESY program on 22-spin strychnine and stays stable
+and physical across the whole program; its transfer is gated against the Solomon `exp(-R*tmix)` matrix on a
+subcluster to `6.9e-4`. The worked spectrum and run description are in
+[Reachability, Control, and the Adaptive Basis](@ref "A Full 2D Experiment: Strychnine NOESY").
 
 ## The Exactness Floor
 
@@ -170,7 +171,7 @@ using RestrictedSpinDynamics.Inference
 # ground truth: a noiseless FID built from three decaying complex exponentials
 dt = 1e-3; nsamp = 2000
 freqs   = [120.0, 250.0, 410.0]        # Hz
-damping = [6.0, 9.0, 4.0]              # decay rates 1/T2* (s^-1)
+damping = [6.0, 9.0, 4.0]              # decay rates 1/T2* (Hz)
 amps    = [1.0, 0.6, 0.3]
 fid = ComplexF64[sum(amps[k] * cis(2π*freqs[k]*dt*n) * exp(-damping[k]*dt*n) for k in 1:3) for n in 0:nsamp-1]
 
@@ -198,8 +199,19 @@ methine quartet ~4.1 ppm). **(b)** The signed relative error of each recovered q
 
 ## Reproducing
 
+The whole battery runs as one gated command; every `validate_*` script asserts against its reference,
+exits nonzero on failure, and writes its figure data to `data/*.csv`, and the runner summarizes:
+
 ```
-julia --project=scripts scripts/validation/validate_physics.jl     # -> scripts/validate_physics.png
+julia scripts/validation/run_validation.jl                         # full battery (~15 min)
+julia scripts/validation/run_validation.jl --quick                 # skip the long gates (~5 min)
+```
+
+The figures are rendered separately by the `plot_*.jl` companions (`julia --project=scripts
+scripts/validation/plot_<name>.jl`), which read the gate's CSV and do no physics. Individual checks:
+
+```
+julia --project scripts/validation/validate_physics.jl             # -> data/validate_physics.csv
 julia --project=scripts scripts/experiments/dicke_scaling.jl       # -> data/dicke_scaling.csv
 julia --project=scripts scripts/experiments/spin_squeezing_oat.jl  # -> data/spin_squeezing_oat.csv
 julia --project=scripts scripts/analysis/dla_exactness_map.jl      # -> data/dla_exactness_map.csv

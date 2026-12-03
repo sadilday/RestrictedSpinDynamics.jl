@@ -1,9 +1,5 @@
 # Spectral (Contour)
 
-!!! warning "Experimental submodule"
-    `RestrictedSpinDynamics.Spectral` is experimental in v1 and under active development; its API may
-    change. See [Public API & stability](@ref "V1 Public API & Stability").
-
 !!! note "Access"
     These names are **not** brought in by `using RestrictedSpinDynamics`. Reach them with
     `using RestrictedSpinDynamics.Spectral` (then `eigstructure`, `eigcount`, `Circle`, ... are in scope),

@@ -32,8 +32,8 @@ Private = false
 ## Spin Systems
 
 A [`SpinSystem`](@ref) bundles a mixed electron / nuclear spec (isotopes, shifts, couplings) into one object
-the verb layers dispatch on. The quick way in is the **isotope-vector** or **`Pair`-count** form — the
-isotopes set the gyromagnetic ratios and spins, names default, and shifts default to zero:
+the verb layers dispatch on. The quick way in is the **isotope-vector** or **`Pair`-count** form: the
+isotopes set the gyromagnetic ratios and spins, names default, and shifts default to zero.
 
 ```julia
 ss = SpinSystem(["1H", "1H", "14N"]; couplings = [(1, 3, 52.3), (2, 3, 52.3)])     # two protons + spin-1 14N
@@ -60,17 +60,10 @@ irrep), equivalently by the permutation-symmetry irrep via Schur-Weyl (the `S_n`
 the host basis's native representation (Pauli, ladder, or spherical-tensor), and [`singlet_op`](@ref) /
 [`triplet0_op`](@ref) / [`singlet_order_op`](@ref) gain `CoupledBasis` methods that reproduce the pair
 operators; [`manifold_op`](@ref) is the N-spin total-spin-`S` projector. [`coupled_state`](@ref) prepares a
-coupled eigenstate `|S,M⟩` as an initial state — the correlated/entangled analogue of [`tensor_state`](@ref)
+coupled eigenstate `|S,M⟩` as an initial state, the correlated/entangled analogue of [`tensor_state`](@ref)
 that reaches states the product builders cannot (a pure two-spin-1 *molecular singlet*, say). It is a dense,
 small-subset readout/preparation/classification lens, not a propagation basis: the coupled operators mix grade
 (the singlet projector is `I/4 − I₁·I₂`), so reading a rank-`r` coupled observable needs `kmax ≥ r`.
-
-!!! warning "Experimental scope"
-    The current implementation builds only the sequential coupling tree (`order = :sequential`; other trees,
-    related by 6j/9j recoupling, throw), and the singlet/triplet wrappers cover the two-spin subset only
-    (past the pair use [`manifold_op`](@ref), [`coupled_state`](@ref), or [`coupled_op`](@ref) with explicit
-    indices). [`CoupledState`](@ref)
-    carries the SU(2) labels `S, M, tree`; the `S_n` permutation irrep stays with the symmetry layer.
 
 ```@autodocs
 Modules = [RestrictedSpinDynamics]

@@ -1,9 +1,8 @@
 # Higher-Spin
 
 Higher-spin (spin > 1/2) support is a full, validated surface reached through the **same entry points** as
-spin-1/2 (`restricted_basis(...; radix)`, `hamiltonian`, `state`, `spin_op`, ...): basis and algebra,
-Liouvillian and propagation, the named terms and state constructors, relaxation, grade truncation, symmetry,
-and reachability are all in place and checked to machine precision against exact `d^N` references.
+spin-1/2 (`restricted_basis(...; radix)`, `hamiltonian`, `state`, `spin_op`, ...), checked to machine
+precision against exact `d^N` references.
 
 The spin-1/2 engine represents `ρ = Σ c_α P_α` in a grade-truncated basis of Pauli strings. Higher spin
 generalizes the per-site alphabet to the `d^2` irreducible spherical tensors of a dimension-`d = 2S+1` site
@@ -12,7 +11,7 @@ Liouvillian stays sparse). Heterogeneous ("mixed radix") systems are supported: 
 dimension `d_s`, so a real `1H + 2H + 14N` molecule lives in one basis, with trace scaling
 `hilbert_dim = ∏_s d_s`.
 
-A site of dimension ``d`` carries ``d^2-1`` operators (3 for spin-1/2, 8 for spin-1, 15 for spin-3/2), so a
+A site of dimension ``d`` carries ``d^2-1`` operators, so a
 grade-2 basis is absolutely *larger* at fixed grade, yet the full ``(d^N)^2`` space grows so much faster that
 grade-2 is a far smaller *fraction* of it (the ``N=8`` basis-size reduction: ``236\times`` for spin-1/2,
 ``2.3\times10^4`` for spin-1, ``6.7\times10^5`` for spin-3/2). Grade truncation is *lossy*, exact only when
@@ -20,11 +19,11 @@ the dynamical Lie algebra closes at grade 2 (the rank-ladder section below); the
 symmetry and reachability. A spin-1 quadrupolar nutation is non-sinusoidal because the
 ``\pm1\leftrightarrow0`` transitions are quadrupole-detuned (no spin-1/2 analogue), and the restricted tensor
 run reproduces it to machine precision; exactness across spin-1, spin-3/2, and mixed radix is gated in
-`validate_higher_spin.jl` (worst ``1.4\times10^{-15}``).
+`validate_higher_spin.jl` (worst ``1.5\times10^{-15}``).
 
 ![Higher-spin summary: basis compression and a quadrupolar nutation check.](assets/figures/f5_higher_spin.png)
 
-Higher-spin summary. **(a)** Grade-2 basis versus the full space across spin number; compression grows with the
+**(a)** Grade-2 basis versus the full space across spin number; compression grows with the
 local spin. **(b)** A spin-1 quadrupolar nutation: the restricted tensor run matches the exact dynamics to
 machine precision.
 
@@ -97,6 +96,8 @@ true
 
 ## Best Practices
 
+**Building the model:**
+
 - **Use the entry points, not the `tensor_*` constructors.** For a molecule, build a
   [`SpinSystem`](@ref) from its isotopes and let `restricted_basis(ss, kmax)` derive the `radix`; set it
   by hand with `restricted_basis(N, kmax; radix = d)` (a scalar, or a `[d_1, ..., d_N]` vector) only for a
@@ -117,6 +118,16 @@ true
 - **Read out with the radix observables.** [`spin_op`](@ref)`(N, s, axis, radix)`,
   [`total_spin_op`](@ref)`(N, axis, radix)`, [`expect`](@ref), and [`purity`](@ref) all dispatch on the
   tensor basis.
+- **Use mixed radix for real molecules.** One basis holds a `1H + 2H` (`[2, 3]`) or `1H + 14N` system;
+  `hilbert_dim = ∏_s d_s`, and every trace factor routes through it.
+- **Relaxation composes through `dissipator(...)`** just like the coherent terms: the channel builders
+  (`decay`/`pump`/`dephasing`/`thermal_relaxation`, `dipolar_relaxation`, `csa_relaxation`,
+  `scalar_relaxation`, and the second-kind variants) each take a trailing `radix`. The one exception is
+  [`QuadrupolarRelaxation`](@ref) (spin ≥ 1, no composer wrapper); build it with
+  `relaxation_jumps(model, N, radix)`.
+
+**Reducing the basis:**
+
 - **Exploit the exact reductions; they all compose with `radix`:**
   - `weight = w` restricts to the coherence-order sector when the dynamics conserves `S_z`
     ([`build_liouvillian`](@ref) throws via `check_sector_closure` if a term leaks weight).
@@ -125,22 +136,16 @@ true
     generator/observable-informed keep-set (lossless, zero boundary leakage).
 
   Grade truncation (`kmax < N`) is the one *lossy* reduction; validate its closure with [`dla_report`](@ref).
-- **Use mixed radix for real molecules.** One basis holds a `1H + 2H` (`[2, 3]`) or `1H + 14N` system;
-  `hilbert_dim = ∏_s d_s`, and every trace factor routes through it.
-- **Relaxation composes through `dissipator(...)`** just like the coherent terms: the channel builders
-  (`decay`/`pump`/`dephasing`/`thermal_relaxation`, `dipolar_relaxation`, `csa_relaxation`,
-  `scalar_relaxation`, and the second-kind variants) each take a trailing `radix`. The one exception is
-  [`QuadrupolarRelaxation`](@ref) (spin ≥ 1, no composer wrapper); build it with
-  `relaxation_jumps(model, N, radix)`.
+
+**Developing against the spin-1/2 twin:**
+
 - **Regression-check at `d = 2`.** Any tensor construction must reproduce its Pauli twin exactly when every
   site is spin-1/2, a cheap, decisive test while developing.
 
 ## Composable Reductions
 
-All the basis reductions carry over and compose (the Best Practices above list the radix forms). Grade
-truncation is the only *lossy* one, exact iff the DLA closes at grade ``\le k_{\max}`` (the rank ladder
-below); the radix basis, its exactness floor, and the equal-dimension symmetry caveat are documented on the
-[Basis & Symmetry](@ref) page.
+The radix basis, its exactness floor, and the equal-dimension symmetry caveat are documented on the
+[Basis & Symmetry](@ref) page; the Best Practices above list the radix forms of each reduction.
 
 ## Dynamical Lie Algebra and the Rank Ladder
 

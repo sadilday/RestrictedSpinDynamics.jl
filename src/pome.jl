@@ -18,9 +18,6 @@ For the exponential kernel this non-local equation embeds exactly as a LOCAL gen
 auxiliary memory copy (assembled in [`pome`](@ref)); the physical state is the first block. Step with
 [`propagate`](@ref).
 
-!!! warning "Experimental"
-    Exponential kernel only; complete positivity is not guaranteed for every `γ` (see Shabani-Lidar
-    for the CP conditions). The memory acts on the full Lindbladian (coherent + dissipative).
 """
 struct POME
     M::SparseMatrixCSC{ComplexF64,Int}   # enlarged local generator on [ρ; σ]
@@ -85,6 +82,7 @@ julia> length(res.ts)
 ```
 """
 function propagate(basis::RestrictedBasis, model::POME, c0, ts; observables, krylov_m = 30)
+    observables = _obs_pairs(observables)
     d = model.d
     c = ComplexF64.(vcat(collect(c0), zeros(ComplexF64, d)))   # [ρ0; σ0 = 0]
     tgrid = collect(ts)

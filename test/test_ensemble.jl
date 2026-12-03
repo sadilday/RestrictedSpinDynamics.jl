@@ -1,7 +1,7 @@
 # Ensemble (batched isochromat) tests. GPU parity is gated on CUDA.functional() (mirrors the
 # scripts/validation/validate_gpu.jl convention); the CPU batched-dense path is tested unconditionally
 # against an independent per-block Krylov `propagate` loop.
-using Test, RestrictedSpinDynamics, LinearAlgebra, SparseArrays
+using Test, RestrictedSpinDynamics, LinearAlgebra, SparseArrays, Random
 
 @testset verbose = true "Ensemble" begin
 
@@ -127,6 +127,35 @@ end
         end
     else
         @test_skip "CUDA device not available"
+    end
+end
+
+@testset "BLAS readout/stepping matches a scalar hand-loop reference" begin
+    RSD = RestrictedSpinDynamics
+    rng = Random.MersenneTwister(7)
+    d2, M2, nT2 = 5, 3, 4
+    Ls2 = [randn(rng, ComplexF64, d2, d2) for _ in 1:M2]
+    w2 = rand(rng, M2); w2 ./= sum(w2)
+    ens2 = ensemble(Ls2; weights = w2)
+    C02 = randn(rng, ComplexF64, d2, M2)
+    ts2 = range(0.0, 0.3; length = nT2)
+    dt2 = step(ts2)
+    ovs = [("a", randn(rng, ComplexF64, d2)), ("b", randn(rng, ComplexF64, d2))]
+    Ps2 = [exp(dt2 .* Ls2[m]) for m in 1:M2]
+    r = RSD._ensemble_cpu(Ps2, copy(C02), collect(ts2), ovs, w2)
+    # scalar reference, same recursion
+    C = copy(C02)
+    for (j, _) in enumerate(ts2)
+        for (name, ov) in ovs
+            acc = 0.0 + 0im
+            for m in 1:M2
+                v = sum(ov[i] * C[i, m] for i in 1:d2)
+                @test abs(r.per_block_traces[name][m, j] - v) < 1e-13
+                acc += w2[m] * v
+            end
+            @test abs(r.traces[name][j] - acc) < 1e-13
+        end
+        j < nT2 && (C = reduce(hcat, [Ps2[m] * C[:, m] for m in 1:M2]))
     end
 end
 

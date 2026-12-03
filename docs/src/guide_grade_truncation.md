@@ -55,8 +55,7 @@ manifold.
 ![Grade-truncated basis dimension versus the full Liouville space.](assets/figures/f1_basis_scaling.png)
 
 Grade-truncated basis dimension (solid) versus the full (d^N)^2 Liouville space (dashed), spin-1/2 through
-spin-2. The cutoff is k_max = 3 for spin-1/2 and spin-1 and climbs for higher spin; the restricted basis stays
-polynomial in N.
+spin-2; the cutoff is k_max = 3 for spin-1/2 and spin-1 and climbs for higher spin.
 
 ## The Gaussian Level
 
@@ -130,8 +129,8 @@ accuracy/cost dial, and deep truncation does better still, since the tail is fac
 any geometric rate.
 
 That per-grade factor is a structural, gauge-invariant property of the generator: the grade-raising content of
-the Liouvillian, read directly from ``\mathcal{L}``. The predictive law ``r \approx \rho/(1+\rho)``, how to
-read ``\rho`` at high field versus zero field, and a worked chain are in [The Convergence Rate](@ref).
+the Liouvillian, read directly from ``\mathcal{L}``. The predictive law ``r \approx \zeta/(1+\zeta)``, how to
+read ``\zeta`` at high field versus zero field, and a worked chain are in [The Convergence Rate](@ref).
 
 ## Choosing the Cutoff
 
@@ -191,6 +190,82 @@ choice: the error then falls geometrically with the cutoff at the coupling-set r
 [`grade_tiers`](@ref) automates this recipe: under a single `err_tol` knob it assigns each grade shell a tier
 (exact, memory, Markovian, or drop) and [`grade_reduce`](@ref) assembles the reduced generator. The figures
 of merit, the tier meanings, and a worked example are on the [Nakajima-Zwanzig Formalism](@ref) page.
+
+## The Mixedness Budget
+
+A complementary, a-priori view of the cutoff rests on where the coefficient mass can go, not just where it
+does. Coherent dynamics raises Hilbert-Schmidt mass in grade at a rate ``J`` (the ``g \to g+1`` band of
+``[H, \cdot]``); local relaxation drains it grade-weighted at ``\Gamma_g \approx g\gamma``. The occupation
+settles near a Poisson profile of mean ``R = J/\gamma``, so the natural cutoff is ``k_{\max} \sim R +
+O(\sqrt{R})``, a horizon that *contracts* under relaxation. The majorization (mixedness) order
+underwrites this: a unital channel moves ``\rho`` monotonically down it, so relaxation only removes orderable
+structure, and the discarded high-grade mass is bounded by a budget that shrinks over time.
+
+These diagnostics are **experimental**:
+
+```julia
+using RestrictedSpinDynamics
+
+b     = restricted_basis(3, 3)
+H     = hamiltonian(jcoupling(3, 1, 2, 5.0), jcoupling(3, 2, 3, 4.0))
+jumps = decay(3, 1:3, 0.5)
+
+# a-priori cutoff estimate: the mean-field horizon R = J/gamma, read off the generator
+R = grade_flow_horizon(b, H; jumps = jumps).R              # also returns (; J, gamma)
+
+# where the Hilbert-Schmidt coefficient mass sits across grade for a state (what a cut discards from the top)
+mass = grade_purity_profile(b, state(b, polarized(1, :z))).mass    # sum(mass) == purity(b, c)
+```
+
+The majorization order itself is compared on the dense companion: [`lorenz_curve`](@ref) is the object the
+mixedness order ranks, and a unital channel (dephasing, for example) sends ``\rho(t)`` monotonically down
+it, so [`majorizes`](@ref)`(ρ_early, ρ_late)` holds along the trajectory.
+
+The thread this closes: the optimal truncation lives at the intersection of the *coherent* support reachability
+([Reachability, Control, and the Adaptive Basis](@ref)) and this *incoherent* mixedness budget. The
+reachability ceiling [`reachable_expectation_bound`](@ref) and the thermomajorization order
+([`thermomajorizes`](@ref)) bound what any control sequence, or any thermal operation, can reach from a state.
+
+[`minimum_grade`](@ref) packages the three minimum-grade estimators into one recommended cutoff: the exact DLA
+closure floor ([`dla_report`](@ref)), the exact experiment-specific support grade ([`reachable_labels`](@ref)),
+and the approximate dissipation horizon `R = J/γ`. It returns their minimum with an `exact` flag telling you
+whether the cut is a zero-error floor or a convergence estimate:
+
+```julia
+using RestrictedSpinDynamics
+N = 4
+H = hamiltonian(zeeman(N, 2π .* [10.0, 40.0, 80.0, 130.0]), jcoupling(N, 1, 2, 2π * 8.0))
+b = restricted_basis(N, N); c0 = state(b, polarized(1, :z))
+minimum_grade(N, H, (b, c0))                  # (; kmax=2, dla_floor=2, reachable_grade=2, dissipation_horizon=nothing, exact=true)
+```
+
+### The Dissipative Cutoff Is Size-Independent
+
+The ``\min`` splits the recommendation into two terms with very different scaling in system size. The horizon
+``\lceil R + \sqrt{R}\rceil`` depends only on the ratio ``R = J/\gamma``, and ``J``, the coherent
+``g \to g+1`` band read off ``[H, \cdot]``, is set by the local coupling strength, not the spin count. For a
+chain with a fixed per-bond coupling, ``J`` (and therefore ``R`` at a given ``\gamma``) is **independent of
+``N``**, so the dissipation horizon is one and the same grade for a 4-spin and an 8-spin chain. The lone
+``N``-dependent term is the coherent DLA floor:
+
+```math
+k_{\max} = \min\bigl(\text{DLA floor},\ \lceil R + \sqrt{R}\,\rceil\bigr).
+```
+
+In the dissipation-dominated regime (``R \lesssim`` floor) the horizon binds and the cutoff is size-blind:
+strong relaxation makes a large system no harder to truncate than a small one. Only in the coherent regime
+(``R \gtrsim`` floor) does the floor bind, and there the ``N``-dependence enters through the algebra alone:
+grade 2 for a secular Ising coupling at any ``N``, grade ``N`` for an isotropic or XY coupling.
+
+```@docs
+grade_purity_profile
+grade_flow_horizon
+grade_flow_decompose
+minimum_grade
+lanczos_coefficients
+lanczos_loss
+krylov_complexity
+```
 
 ## See Also
 

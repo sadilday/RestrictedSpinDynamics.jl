@@ -1,10 +1,12 @@
 # Relaxation Backends
 
-These backends are one physics at successive approximations; choose one by mechanism and regime below, then
-read [The Reduction Ladder](@ref) for how the tiers reduce and where a mismatch returns a wrong number without
-erroring. API docstrings are on the [Relaxation & Dissipators](@ref) page, the theory in [References](@ref)
-("Open-system relaxation"); each mechanism also has a coherent Hamiltonian counterpart (`dipolar` / `csa`) on
-the [Hamiltonian Terms](@ref) page.
+Relaxation splits first by what is being relaxed. Most of this page is **spin relaxation**, where the bath
+modulates a spin coupling; the closing [Bosonic and Cavity Relaxation](@ref) section covers the coil/cavity
+sector, which relaxes on the same ladder applied to a mode. Within each sector the backends are one physics
+under successive approximations; choose one by mechanism and regime below, then read [The Reduction Ladder](@ref) for
+how the tiers reduce and where a mismatch returns a wrong number without erroring. API docstrings are on the
+[Relaxation & Dissipators](@ref) page, the theory in [References](@ref) ("Open-system relaxation"); each
+mechanism also has a coherent Hamiltonian counterpart (`dipolar` / `csa`) on the [Hamiltonian Terms](@ref) page.
 
 ## Choosing a Backend
 
@@ -20,6 +22,8 @@ the [Hamiltonian Terms](@ref) page.
   the off-diagonal rate-matrix entries and cannot be obtained by summing independent channels.
 - **A discrete classical bath** (conformational exchange, QMEC tunneling): [`sle`](@ref) /
   [`propagate_sle`](@ref), exact at any field.
+- **A bosonic coil or cavity mode:** the [Bosonic and Cavity Relaxation](@ref) section below (cavity loss and
+  thermal channels, the spectral-density-derived `T1`/`T2` pair, or the exact HEOM bath).
 
 ## The Reduction Ladder
 
@@ -30,7 +34,7 @@ From the exact top to the high-field closed forms at the bottom, two things chan
 eigenbasis, on the nodes) and the **approximation** at each step (an elimination or truncation, on the arrows).
 The exact top is frame-agnostic, since a change of frame is only a unitary on the same generator.
 
-Reading down: the exact stochastic Liouville equation holds at any field; eliminating the bath in a fast,
+The exact stochastic Liouville equation holds at any field; eliminating the bath in a fast,
 Gaussian limit gives the second-order Bloch-Redfield generator in the ``H_0`` eigenbasis; truncating the
 non-secular cross-terms, those whose Bohr gap ``\delta\omega = \omega_{ab} - \omega_{cd}`` exceeds the rate
 ``R``, makes it secular (Davies); reframing to the Zeeman eigenbasis, valid only when Zeeman dominates,
@@ -38,37 +42,71 @@ collapses it to the closed forms. Below the Davies line the treatment is high-fi
 ultralow field (ULF). This exact top is also where the Nakajima-Zwanzig projection enters, since Redfield and
 Lindblad are the Born-Markov limit of its memory kernel (see [Relation to Relaxation Theory](@ref)).
 
-The bottom arrow is a validated gate. [`redfield_jumps`](@ref) takes the drift `H0`, the Hermitian coupling
-operators, the bath `spectral` density, and `N`; with a pure-Zeeman drift it reproduces the Zeeman-secular
-closed forms to `rtol = 1e-6`:
+The rungs, from the exact top down:
+
+- **Exact classical bath.** [`sle`](@ref) / [`two_state_exchange`](@ref) -> [`propagate`](@ref) (or the
+  explicit [`propagate_sle`](@ref)): a Kubo-Anderson stochastic Liouville equation for classical M-state noise
+  (two-state tunneling, motional narrowing). No Markov, secular, or weak-coupling assumption; valid at any
+  field and through crossings, and the preferred backend for QMEC lifetimes.
+- **Phenomenological non-Markovian (post-Markovian).** [`pome`](@ref): the Markovian Lindbladian convolved
+  with an exponential memory kernel ([Shabani-Lidar](@ref ref-shabani-lidar)), interpolating between the Markovian limit (`γ -> ∞`) and
+  memory-retaining dynamics at finite `γ`. A phenomenological bridge; use it when a measured memory time is
+  the input.
+- **Projection reduction (first-principles non-Markovian).** When the "bath" is a retained sub-basis rather
+  than an external reservoir, the Nakajima-Zwanzig split folds it back from the Liouvillian itself, not from a
+  phenomenological memory time; see [Nakajima-Zwanzig Formalism](@ref).
+- **Second order and Markov, eigenbasis-secular.** [`redfield_jumps`](@ref): weak-coupling in the bath and
+  secular in the eigenbasis of the full drift, valid at coupling-to-Larmor ratios of order one; it is weak in
+  the bath, not in the coupling ``J``. With `thermalize = true` it becomes the thermalizing
+  [`davies_jumps`](@ref) (detailed-balance generator, full-``H_0`` frame) / [`bengs_levitt_jumps`](@ref)
+  (the Bengs-Levitt Lb method, dominant-``H`` frame), relaxing to the Boltzmann state.
+- **Redfield with the added Zeeman-secular assumption.** `DipolarRelaxation`, `CSARelaxation`,
+  `ScalarRelaxation`: add the "Zeeman dominates" assumption, which breaks at ultralow field.
+
+[`redfield_jumps`](@ref) builds the eigenbasis-secular rung from the drift `H0`, the Hermitian coupling
+operators, the bath `spectral` density, and `N`: it diagonalizes `H0` and builds the secular jump list in its
+eigenbasis.
+
+```julia
+N     = 2; H0 = hamiltonian(zeeman(N, [100.0, 0.0]))
+ops   = dipolar_operators(N, 1, 2; coords = [(0.0,0.0,0.0), (0.0,0.0,2.0)], gammas = [2.675e8, 2.675e8])
+jumps = redfield_jumps(H0, ops, BPP(1e-9), N)                # eigenbasis Redfield, secular (:davidovic)
+```
+
+The jumps are completely positive: the default `:davidovic` geometric-mean rate equals the exact secular rate
+at wide Larmor gaps, the high-field limit where it reduces to the Solomon and CSA closed forms, and stays
+positive and accurate as the gaps close toward ULF, where the naive Bloch-Redfield tensor goes non-positive.
+`:nathan_rudner` is the alternative (universal-Lindblad, one dressed jump per operator); `method` selects. The
+ladder classifies by secularity; the orthogonal axis, Abragam's first versus second kind, is
+[below](@ref "First versus Second Kind").
+
+Orthogonal to this ladder, [`kossakowski_matrix`](@ref) / [`dissipators_from_kossakowski`](@ref) are a
+representation rather than a rung: any backend above can be written through the GKSL rate matrix and its
+eigen-jump decomposition, and it is the seam for cross-correlated channels.
+
+The phenomenological [`pome`](@ref) rung takes a prebuilt Markovian generator and a memory rate `gamma` (the
+kernel is `γ·e^{-γt}`, so the memory time is `1/γ`), embedding it as a local generator on the state plus one
+auxiliary block:
 
 ```jldoctest
 julia> using RestrictedSpinDynamics
 
-julia> N = 2; H0 = hamiltonian(zeeman(N, [100.0, 0.0]));      # dominant Zeeman = high field
+julia> b = restricted_basis(1, 1);
 
-julia> ops = dipolar_operators(N, 1, 2; coords = [(0.0,0.0,0.0), (0.0,0.0,2.0)], gammas = [2.675e8, 2.675e8]);
+julia> L = build_liouvillian(b, PauliDict(); jumps = decay(1, 1:1, 1.0));   # the Markovian core
 
-julia> jumps = redfield_jumps(H0, ops, BPP(1e-9), N);         # eigenbasis Redfield, secular (:davidovic)
+julia> m = pome(L; gamma = 5.0);          # finite gamma retains memory; gamma -> Inf is Markovian
 
-julia> jumps isa Vector{Tuple{PauliDict,Float64}}
-true
+julia> (m.d, size(m.M))                    # physical block size, enlarged generator size
+(4, (8, 8))
 ```
-
-At a pure-Zeeman `H0` the resulting `σ`, `ρ` match [`solomon_rates`](@ref) to `rtol = 1e-6`, and
-[`csa_operators`](@ref) reproduces the CSA `R1`/`R2`. These jumps are completely positive: the default
-`:davidovic` geometric-mean rate equals the exact secular rate at wide Larmor gaps (reproducing Solomon and
-CSA) and stays positive and accurate as the gaps close toward ULF, where the naive Bloch-Redfield tensor goes
-non-positive. `:nathan_rudner` is the alternative (universal-Lindblad, one dressed jump per operator);
-`method` selects. The ladder classifies by secularity; the orthogonal axis, Abragam's first versus second
-kind, is [below](@ref "First versus Second Kind").
 
 ## Spectral Densities
 
-A [`RelaxationModel`](@ref) turns a correlation time into rates through a [`SpectralDensity`](@ref):
-[`BPP`](@ref) is the fixed-distance rotational (Bloembergen-Purcell-Pound) Lorentzian, and
-[`Translational`](@ref) is the Hwang-Freed density for a diffusing partner (outer sphere). Pass `tau_c` for
-BPP or ``J`` / ``\omega_0`` directly; the same model then feeds [`relaxation_jumps`](@ref).
+A [`RelaxationModel`](@ref) maps a correlation time to rates through a [`SpectralDensity`](@ref). Two densities
+are built in: [`BPP`](@ref), the rotational Lorentzian (Bloembergen-Purcell-Pound) for a bound, fixed-distance
+partner, and [`Translational`](@ref), the Hwang-Freed density for a freely diffusing one. Supply `tau_c` (or
+the sampled ``J``/``\omega_0`` values directly), and the model feeds [`relaxation_jumps`](@ref).
 
 Inner versus outer sphere selects the density. A bound, fixed-geometry partner uses a fixed distance and the
 rotational [`BPP`](@ref) density (``\tau_c^{-1} = \tau_r^{-1} + T_{1e}^{-1}``); a freely diffusing radical
@@ -86,14 +124,12 @@ NOE in extreme narrowing, spin-diffusion at slow tumbling.
 
 ![Solomon relaxation rates versus the correlation time, for two spectral densities.](assets/figures/f4_relaxation_dispersion.png)
 
-The Solomon cross-rate ``\sigma`` and the auto-relaxation rate against ``\omega_0\tau_c``, for the BPP and
-Hwang-Freed spectral densities. ``\sigma`` crosses zero near ``\omega_0\tau_c \approx 1``.
-
 ## First versus Second Kind
 
 Orthogonal to the ladder's secularity axis is what makes the coupling fluctuate. A **first-kind** mechanism
-has the lattice modulate the coupling itself; the lattice function is a Gaussian process, so the second-order
-(Redfield) rate is exact. A **second-kind** mechanism eliminates a fast-relaxing partner whose state modulates
+has the lattice modulate the coupling itself; the lattice function is a Gaussian process, so the Redfield
+rate (second *order* in the coupling; "order" is the perturbative level, "kind" is Abragam's mechanism
+label, unrelated axes) is exact. A **second-kind** mechanism eliminates a fast-relaxing partner whose state modulates
 the field it exerts; the partner is a single spin, so its bath is telegraph noise and the rate holds only in
 the fast-partner limit (the eliminate-versus-joint test maps that window).
 
@@ -124,14 +160,11 @@ the second kind only as the eliminated partner: a spin-1/2 ``J``-coupled to a fa
 (``^1``H-``^{14}``N, ``^1``H-``^{35}``Cl) is handled by feeding its fast ``T_1/T_2`` to
 [`ScalarSecondKind`](@ref) (Abragam's scalar relaxation of the second kind).
 
-## Silent-Error Correspondences
+## Frequency Sampling and the ULF Mismatch
 
-A tier mismatch raises no error; it returns a plausible number for the wrong regime. The correspondences
-below are where that happens.
-
-### Frequency Sampling by Backend
-
-A relaxation model evaluates its spectral density at transition frequencies, and the backends disagree on
+A tier mismatch raises no error; it returns a plausible number for the wrong regime, and frequency sampling is
+the clearest case: a relaxation model evaluates its spectral density at transition frequencies, and the
+backends disagree on
 which. The Zeeman-secular ladder samples at the fixed Zeeman gaps; the eigenbasis Redfield route samples at
 the true eigen-gaps of the drift, which include the coupling. With drift ``H_0 = H_Z + H_J`` and Larmor
 frequency ``\omega_0``,
@@ -150,57 +183,15 @@ sampling fails; the eigenbasis Redfield route is the fix. Build the jumps in the
 same mechanism operator lists:
 
 ```julia
-jumps = redfield_jumps(N, dipolar_operators(geom, model); H0 = zeeman(N, freqs) + jcoupling(...))
+H0    = hamiltonian(zeeman(N, freqs), jcoupling(N, i, j, J))          # drift keeps the coupling
+jumps = redfield_jumps(H0, dipolar_operators(N, i, j; coords, gammas), BPP(tau_c), N)
 ```
 
 `DipolarRelaxation`, `CSARelaxation`, and `ScalarRelaxation` are high-field tools; at ULF use
 [`redfield_jumps`](@ref) with [`dipolar_operators`](@ref) or [`csa_operators`](@ref). The worked ZULF case is
 in [Zero- and Ultralow-Field (ZULF) Simulations](@ref).
 
-### Exact versus Approximate
-
-Each entry adds one assumption to the one above.
-
-- **Exact classical bath.** [`sle`](@ref) / [`two_state_exchange`](@ref) -> [`propagate`](@ref) (or the
-  explicit [`propagate_sle`](@ref)): a Kubo-Anderson stochastic Liouville equation for classical M-state noise
-  (two-state tunneling, motional narrowing). No Markov, secular, or weak-coupling assumption; valid at any
-  field and through crossings. The preferred QMEC-lifetime backend.
-- **Phenomenological non-Markovian (post-Markovian).** [`pome`](@ref): the Markovian Lindbladian convolved
-  with an exponential memory kernel ([Shabani-Lidar](@ref ref-shabani-lidar)), interpolating between the Markovian limit (`γ -> ∞`) and
-  memory-retaining dynamics at finite `γ`. A phenomenological bridge; use it when a measured memory time is
-  the input. Experimental.
-- **Projection reduction (first-principles non-Markovian).** When the "bath" is a retained sub-basis rather
-  than an external reservoir, the Nakajima-Zwanzig split folds it back from the Liouvillian itself, not from a
-  phenomenological memory time; see [Nakajima-Zwanzig Formalism](@ref). Experimental.
-- **Second order and Markov, eigenbasis-secular.** [`redfield_jumps`](@ref): weak-coupling in the bath and
-  secular in the eigenbasis of the full drift, valid at coupling-to-Larmor ratios of order one; it is weak in
-  the bath, not in the coupling ``J``. With `thermalize = true` it becomes the thermalizing
-  [`davies_jumps`](@ref) (detailed-balance generator, full-``H_0`` frame) / [`bengs_levitt_jumps`](@ref)
-  (the Bengs-Levitt Lb method, dominant-``H`` frame), relaxing to the Boltzmann state.
-- **Redfield with the added Zeeman-secular assumption.** `DipolarRelaxation`, `CSARelaxation`,
-  `ScalarRelaxation`: add the "Zeeman dominates" assumption, which breaks at ultralow field.
-- **A representation, independent of approximation level.** [`kossakowski_matrix`](@ref) /
-  [`dissipators_from_kossakowski`](@ref): the GKSL rate matrix and its eigen-jump decomposition. Any backend
-  above can be written through it, and it is the seam for cross-correlated channels.
-
-The phenomenological [`pome`](@ref) rung takes a prebuilt Markovian generator and a memory rate `gamma` (the
-kernel is `γ·e^{-γt}`, so the memory time is `1/γ`), embedding it as a local generator on the state plus one
-auxiliary block:
-
-```jldoctest
-julia> using RestrictedSpinDynamics
-
-julia> b = restricted_basis(1, 1);
-
-julia> L = build_liouvillian(b, PauliDict(); jumps = decay(1, 1:1, 1.0));   # the Markovian core
-
-julia> m = pome(L; gamma = 5.0);          # finite gamma retains memory; gamma -> Inf is Markovian
-
-julia> (m.d, size(m.M))                    # physical block size, enlarged generator size
-(4, (8, 8))
-```
-
-### Complete Positivity
+## Complete Positivity
 
 - Zeeman-secular ladder jumps: completely positive by construction.
 - `:nathan_rudner`: manifestly completely positive, one dressed jump per operator.
@@ -210,7 +201,7 @@ julia> (m.d, size(m.M))                    # physical block size, enlarged gener
   minimum eigenvalue against ``-\texttt{tol}`` before emitting jumps.
 - Stochastic Liouville: completely positive, being a physical classical mixture.
 
-### Detailed Balance and Thermalization
+## Thermalization
 
 The Zeeman-secular backends carry a KMS factor ``e^{-\beta\omega/2}`` (the `thermalize` flag) and relax to the
 Boltzmann state ``\rho_\infty \propto e^{-\beta H_0}``. The eigenbasis route gets the same factor from
@@ -239,7 +230,7 @@ julia> length(bengs_levitt_jumps(HA, [spin_op(2, 1, 1), spin_op(2, 2, 1)], BPP(1
 4
 ```
 
-### Independent Sum versus Cross-Correlation
+## Cross-Correlated Relaxation
 
 Mechanisms fed as separate operators relax independently and their dissipators add, correct for isotropic
 tumbling. Cross-correlated relaxation, the interference between two mechanisms driven by the same motion,
@@ -268,6 +259,56 @@ julia> jumps = dissipators_from_kossakowski([A, B], C);      # eigen-jumps of th
 julia> length(jumps)                                         # cross-correlated -> mixed modes
 2
 ```
+
+## Bosonic and Cavity Relaxation
+
+The coil/cavity sector relaxes on the same three rungs as the spins, applied to a bosonic mode (see
+[Bosonic and Spin-Boson Systems](@ref "Bosonic Modes and Spin-Boson Systems")):
+
+- **Phenomenological channels.** [`boson_relaxation`](@ref) / [`spinboson_relaxation`](@ref) name fixed-rate
+  cavity loss, thermal `(κ, n̄)`, dephasing, two-photon loss, and the `spin_pump` gain that drives the RASER,
+  the bosonic analogue of the fixed spin `decay` / `dephasing` rates.
+- **Derived from a spectral density.** [`caldeira_leggett_relaxation`](@ref) is the amplitude-damping (`T1`)
+  channel, its rate and thermal occupation read from a bath spectral density `J(ω)` (`κ = J(ω₀)`, `n̄` the Bose
+  factor); [`dephasing_bath_relaxation`](@ref) is its pure-dephasing (`T2`) sibling. These are the bosonic
+  Redfield analogue of `BPP`/`Translational` fed to [`redfield_jumps`](@ref).
+- **Exact (structured bath).** When neither Born nor Markov holds, the HEOM hierarchy ([`heom_generator`](@ref)
+  with a [`LorentzianBath`](@ref) or [`DrudeLorentzBath`](@ref)) carries the bath memory exactly; see
+  [Non-Markovian Dynamics](@ref). This is the bosonic counterpart of the exact classical [`sle`](@ref) rung.
+
+### Conduction-Electron (Korringa/Knight) Bath
+
+This channel sits on the seam between the two sectors: it relaxes nuclear *spins*, but its bath is bosonic.
+When the lattice is a Fermi sea of conduction electrons, the spins relax and shift through the hyperfine
+``A\,\mathbf I\cdot\mathbf S_e``. The electron spin density ``\mathbf S_e`` is a *bilinear* (even,
+bosonic-statistics) bath operator, so the Markovian channel is a detailed-balance spin-flip with the defining
+**Korringa law** ``1/T_1 \propto T`` (``T_1 T`` constant), and the coherent companion is the (nearly
+temperature-independent) **Knight shift**, a static Larmor offset. [`korringa_relaxation`](@ref) builds the
+jumps, [`knight`](@ref) the coherent term, and [`korringa_operators`](@ref) the bare operator list.
+
+```julia
+using RestrictedSpinDynamics
+
+N = 2
+b = restricted_basis(N, N)
+
+H     = hamiltonian(knight(N, 1:N, 3.0))                  # Knight shift (Hz): a static Larmor offset
+jumps = korringa_relaxation(N, 1:N, 0.1; T = 300.0)       # Markovian channel, Korringa rate Γ1 = κ·T
+L     = build_liouvillian(b, H; jumps = jumps)
+
+# the Korringa law: the T1 relaxation rate is linear in temperature (T1·T = const)
+rate(T) = initial_rate(b, build_liouvillian(b, PauliDict(); jumps = korringa_relaxation(N, 1:N, 0.1; T = T)),
+                       state(b, polarized(1, :z)), spin_op(N, 1, :z))
+rate(600.0) / rate(300.0)                                 # ≈ 2.0
+
+ops = korringa_operators(N, 1:N)                          # bare [I⁻, I⁺, Iz] per site (Redfield / custom rate)
+```
+
+For a slow or structured electron bath the relaxation is non-Markovian: the same even spin coupling runs
+through HEOM with an [`electron_bath`](@ref) (an Ohmic conduction-electron spectral density), which gives the
+Korringa law in the fast-bath limit and its memory corrections otherwise, on the [Non-Markovian Dynamics](@ref)
+page. The genuinely *odd*-coupling fermionic bath (electron transport, Anderson impurity) is the fermionic
+[`heom_generator`](@ref) there.
 
 ## Practical Notes
 
@@ -298,11 +339,12 @@ initial slope straight from the dissipator,
 ``\mathcal L c_0`` (and, for Redfield, one eigendecomposition) per field point, the idiom for ``T_1``/``T_2``
 versus field. [`steady_state`](@ref)`(basis, L)` solves ``\mathcal L c = 0`` with a trace constraint as a
 sparse linear solve, jumping past the stiff transient. [`rate_vs_field`](@ref) runs the `initial_rate` readout
-across a whole sweep, returning the rate (or a cross-relaxation-matrix row) per point: pass a `make_L(B)` when
-the coherent `H(B)` disperses (the eigenbasis-Redfield case), or a fixed `H` plus a `make_jumps(B)` for a
-closed-form NMRD / relaxivity profile (the nitroxide NMRD gate uses the latter). [`sweep_field`](@ref) is the
-general form, any readout over the sweep: a [`steady_state`](@ref)-based readout gives a transferred-
-polarization profile (a SABRE or level-anti-crossing field sweep) instead of a rate.
+across a whole sweep, returning the rate (or a cross-relaxation-matrix row) per point. Pass a `make_L(B)`
+when the coherent `H(B)` disperses, the eigenbasis-Redfield case. Pass a fixed `H` plus a `make_jumps(B)`
+for a closed-form NMRD / relaxivity profile, the nitroxide gate's form. [`sweep_field`](@ref) is the
+general form with any readout: a [`steady_state`](@ref) readout gives a transferred-polarization profile
+(a SABRE or level-anti-crossing field sweep) instead of a rate. Threading and the warm-start idiom are on
+[Time Propagation](@ref).
 
 ```jldoctest multiscale
 julia> using RestrictedSpinDynamics
@@ -329,11 +371,8 @@ mean-field operating point of a feedback (RASER) loop, where the generator depen
 [`fixed_point`](@ref) / [`feedback_threshold`](@ref) on the
 [Reachability, Control, and the Adaptive Basis](@ref) page.
 
-## Validation
+## Correctness Gates
 
-Each backend is checked against a closed form or experiment (`test/test_relaxation.jl` and the
-`scripts/validation/` gates): dipolar against the Solomon ``\sigma`` and ``\rho`` rates, CSA against the
-axial rates, the paramagnetic second-kind models against the SBM closed form and a nitroxide NMRD profile
-across eight field decades, and [`redfield_jumps`](@ref) against the Zeeman-secular backends at high field.
-When you switch tiers, re-check the observable: the reduction ladder is exactly the map of what each tier
-assumes.
+Every backend is gated against a closed form or experiment in `test/test_relaxation.jl` and the
+`scripts/validation/` gates; the catalog is on the [Validation](@ref) page. Switching tiers, re-check the
+observable, since the reduction ladder is exactly the map of what each tier assumes.

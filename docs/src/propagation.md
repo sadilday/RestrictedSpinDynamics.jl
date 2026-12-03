@@ -56,16 +56,20 @@ Depth = 2:3
 
 ### Variations
 
-The loop above is the default path. Different objects are handled according to the following parameters:
+The loop above is the default path. Four knobs vary it:
 
 - **Generator** (what you hand [`propagate`](@ref)). A prebuilt sparse `L` runs the loop directly; an
   `H::PauliDict` is assembled into `L` first, and `adaptive = true` grows/shrinks the basis between blocks
   ([`propagate_adaptive`](@ref)). A `Modulation`, a `Vector{Segment}`, an SLE pair `(Ls, W)`, or a
   `SymmetryBlocks` dispatches to [`propagate_modulation`](@ref) / [`propagate_sequence`](@ref) /
   [`propagate_sle`](@ref) / [`propagate_blocks`](@ref) instead (see [Reachability, Control, and the Adaptive Basis](@ref)).
-- **Engine.** `:krylov` on CPU is shown; `:dense` replaces the whole stepping loop with one
-  ``\exp(t_k \mathcal{L})\, c_0`` per sample ([`propagate_dense`](@ref)); `:gpu` runs the same loop on the
-  device ([`propagate_gpu`](@ref)).
+- **Engine.** `:krylov` on CPU is shown; `:cached` precomputes one sparse step propagator
+  ``\exp(dt\,\mathcal{L})`` (Taylor scaled-squaring with drop tolerance `cache_droptol`, default 1e-12)
+  and reapplies it as a single sparse matvec per sample. It is the acquisition fast path for a constant
+  generator on a uniform grid (non-uniform or off-grid `ts` throw); measured speedups are on the
+  [Benchmarks](@ref) page. `:dense` replaces the whole stepping loop with one
+  ``\exp(t_k \mathcal{L})\, c_0`` per sample ([`propagate_dense`](@ref)); `:gpu` runs the same loop on
+  the device ([`propagate_gpu`](@ref)).
 - **Per-interval generator** (the `Lat(i)` slot). Constant ``\mathcal{L}`` for a plain run; the
   piecewise-constant hold ``\mathcal{L}_0 + \sum_j r_j(i)\, D_j`` for [`propagate_timedep`](@ref); or the
   live, state-dependent ``\mathcal{L}(t, c)`` for feedback (zero-order hold, or a Heun predictor-corrector).
@@ -75,9 +79,15 @@ The loop above is the default path. Different objects are handled according to t
 
 ## Propagators and Direct Readouts
 
-[`propagate`](@ref) is generally a fixed-dt matrix-free Krylov `expv` of the sparse Liouvillian. The
-generator is non-normal, so eigendecomposition is unreliable; hence the matrix-free exponential action.
+[`propagate`](@ref) with a constant sparse `L` at the default `method = :krylov` is a fixed-dt
+matrix-free Krylov `expv` of the sparse Liouvillian. The generator is non-normal, so eigendecomposition
+is unreliable; hence the matrix-free exponential action.
 [`propagate_dense`](@ref) is the dense matrix-exponential reference and [`propagate_timedep`](@ref) handles a time-dependent generator. Two methods skip full integration entirely: [`steady_state`](@ref) solves the Lindbladian fixed point ``\mathcal{L} c = 0`` directly, and [`initial_rate`](@ref) reads a relaxation rate from the dissipator slope at ``t = 0`` (the multiscale idiom, see [Relaxation Backends](@ref)).
+[`steady_state`](@ref) picks its solver by dimension (`method = :auto`): direct sparse LU up to dim
+50,000 (machine-precise; the cutover is a memory guard against LU fill-in on unusually dense generators),
+matrix-free restarted GMRES above. In a parameter sweep, warm-start each point from the previous solution
+via `x0`; near a lasing/instability threshold the Liouvillian gap closes and a warm start is orders of
+magnitude faster than a cold solve.
 Pulse-sequence and
 shaped / feedback control are on [Reachability, Control, and the Adaptive Basis](@ref).
 
@@ -90,7 +100,7 @@ Private = false
 ## GPU Backend
 
 [`propagate_gpu`](@ref) is the CUDA path, mirroring [`propagate`](@ref) on the assembled sparse matrix. CUDA
-is loaded lazily, so the dependency is called only when this backend is called.
+is loaded lazily, so the dependency loads only when this backend is used.
 
 ```@autodocs
 Modules = [RestrictedSpinDynamics]
@@ -102,7 +112,8 @@ Private = false
 
 [`propagate_ensemble`](@ref) advances an [`Ensemble`](@ref) of ``M`` independent isochromats (built by
 [`ensemble`](@ref)) as one batch. The exact per-block propagator ``\exp(\Delta t\, \mathcal{L}_m)`` is
-precomputed and applied to all blocks at once (a batched matvec on the GPU), machine-precision exact and, for a
+precomputed (threaded) and applied to all blocks at once (batched BLAS on the CPU, a batched matvec on the
+GPU), machine-precision exact and, for a
 large inhomogeneous ensemble, far faster than a per-isochromat loop (see [Benchmarks](@ref)). It is valid for
 constant generators and independent blocks: a generator that breaks the shared-basis equivalence is rejected by
 `build_liouvillian`, and population transfer between isochromats is the [`exchange`](@ref) regime instead.

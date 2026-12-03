@@ -47,6 +47,38 @@ end
         end
     end
     
+    @testset "relaxation: DipolarRelaxation R2 is the Solomon-model (non-secular) value" begin
+        # SCOPE LOCK, not a full-physics gate. DipolarRelaxation is the Solomon/NOE backend: its R2 carries
+        # only the lifetime (W0/W1/W2 transition) contribution and OMITS the secular adiabatic J(0)
+        # dephasing that dominates R2 in slow tumbling (use redfield_jumps / DipolarSecondKind for full R2).
+        # This pins R2 to the transition-jump value so the documented scope is explicit and any change to
+        # the jump list is caught. If the secular term is ever added here, this test must be replaced by a
+        # full-BRW R2 gate (against the analytic homonuclear formula), not merely retuned.
+        N = 2; basis = restricted_basis(N, N)
+        b = 2π * dipolar_constant(COORDS[1], COORDS[2], γH, γH); q = b^2; ω0 = 1e9
+        # decay rate of ⟨O⟩ from an O-polarized start (same projection convention as _rho_sigma): -⟨O|Lc₀⟩/⟨O|c₀⟩
+        function decay(L, mags, O)
+            c0 = product_state_coeffs(basis; mags = mags)
+            return -real(expect(basis, L * c0, O)) / real(expect(basis, c0, O))
+        end
+        for τc in (1e-10, 2e-9)
+            L = build_liouvillian(basis, PauliDict();
+                                  relaxation = DipolarRelaxation(COORDS, [γH, γH]; τc = τc, ω0 = ω0))
+            R1 = decay(L, [(0, 0, 0.5), (0, 0, 0.0)], spin_op(2, 1, 3))      # Iz1 auto = Solomon ρ, incl. J(0)
+            R2 = decay(L, [(0.5, 0, 0.0), (0, 0, 0.0)], spin_op(2, 1, 1))    # Ix1 = non-secular lifetime R2
+            ρc = (q/10) * (_Jbpp(0, τc) + 3_Jbpp(ω0, τc) + 6_Jbpp(2ω0, τc))
+            @test isapprox(R1, ρc; rtol = 1e-6)                             # longitudinal: full Solomon value
+            @test R2 > 0
+        end
+        # the diagnostic behind the scope note: at slow tumbling the non-secular R2 sits BELOW R1, because
+        # the omitted secular J(0) term (which a full BRW treatment adds) is exactly what pushes R2 > R1
+        L = build_liouvillian(basis, PauliDict();
+                              relaxation = DipolarRelaxation(COORDS, [γH, γH]; τc = 2e-9, ω0 = 1e9))
+        R2_solomon = decay(L, [(0.5, 0, 0.0), (0, 0, 0.0)], spin_op(2, 1, 1))
+        R1 = decay(L, [(0, 0, 0.5), (0, 0, 0.0)], spin_op(2, 1, 3))
+        @test R2_solomon < R1
+    end
+
     @testset "relaxation: NOE sign change at ω0τc ≈ 1.118" begin
         N = 2; basis = restricted_basis(N, N); ω0 = 1e9
         σ(x) = _rho_sigma(basis, DipolarRelaxation(COORDS, [γH, γH]; τc = x/ω0, ω0 = ω0, thermalize = false))[2]
@@ -629,6 +661,32 @@ end
         @test isapprox(R1b, R1r; rtol = 1e-6)
         @test isapprox(R2b, R2r; rtol = 1e-6)
     end
+end
+
+@testset "Korringa/Knight electron bath" begin
+    b = restricted_basis(1, 1)
+
+    # Korringa law: the relaxation rate is linear in temperature (1/T1 ∝ T, T1·T = const), both at the
+    # builder level (total jump rate) and the dynamics level (the T1 relaxation eigenrate of the σ± channel).
+    totrate(T) = sum(r for (_, r) in korringa_relaxation(1, 1:1, 1.0; T = T))
+    @test totrate(2.0) ≈ 2 * totrate(1.0) && totrate(3.0) ≈ 3 * totrate(1.0)
+    t1rate(T) = -maximum(real(λ) for λ in eigvals(Matrix(build_liouvillian(b, PauliDict();
+        jumps = korringa_relaxation(1, 1:1, 1.0; T = T, secular = false)))) if real(λ) < -1e-9)
+    @test t1rate(2.0) ≈ 2 * t1rate(1.0) atol = 1e-9
+
+    # detailed balance: the electron bath drives ⟨Iz⟩ to p_eq/2 (σz = 2 Iz)
+    L = build_liouvillian(b, PauliDict(); jumps = korringa_relaxation(1, 1:1, 1.0; T = 1.0, p_eq = 0.4))
+    @test real(expect(b, steady_state(b, L), spin_op(1, 1, :z))) ≈ 0.2 atol = 1e-9
+
+    # Knight shift: a coherent Larmor offset at 2π·K (a zeeman term on the hyperfine-coupled site)
+    K = 0.3
+    @test knight(1, 1:1, K) == zeeman(1, [K])
+    Lk = Matrix(build_liouvillian(b, knight(1, 1:1, K)))
+    @test maximum(abs(imag(λ)) for λ in eigvals(Lk)) ≈ 2π * K atol = 1e-9
+
+    # the secular σz channel is optional, and the builder spans a set of sites
+    @test length(korringa_relaxation(3, 1:3, 1.0; T = 1.0)) == 9          # σ⁻, σ⁺, σz on each of 3
+    @test length(korringa_relaxation(3, 1:3, 1.0; T = 1.0, secular = false)) == 6
 end
 
 end

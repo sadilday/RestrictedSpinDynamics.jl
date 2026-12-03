@@ -1,25 +1,23 @@
 # Getting Started
 
-RestrictedSpinDynamics simulates open-system NMR spin dynamics in a grade-truncated product-operator string
-basis (Pauli strings for spin-1/2, irreducible spherical tensors for higher spin). This
-guide installs the package and runs a first simulation, a simple free induction decay (FID), then repeats it
-driven by an explicit radio-frequency pulse. The
+This guide is intented for a first-time user to help install the package, run
+a first simulation (a simple free induction decay), then repeat it driven by an explicit radio-frequency
+pulse. The
 [Grade Truncation and Polynomial State Space Scaling](@ref) guide covers the basis itself and how to size the cutoff
 ``k_{\max}``.
 
 ## Installation
 
-The package is not registered in the General registry; install it from a clone or from the
-repository URL, then load it into the session.
+The package is registered in the General registry:
 
 ```julia
 import Pkg
-Pkg.develop(path = "/path/to/RestrictedSpinDynamics.jl")   # a local clone (recommended)
-# Pkg.add(url = "<repository-url>")                         # or directly from the git remote
+Pkg.add("RestrictedSpinDynamics")
+# Pkg.develop(path = "/path/to/RestrictedSpinDynamics.jl")   # or a local clone, for development
 using RestrictedSpinDynamics
 ```
 
-## A First Simulation
+## A Simple Free Induction Decay
 
 Excite a spin into the transverse plane and let it precess and relax: the transverse magnetization traces a
 free induction decay. Compose the Hamiltonian and the initial state from named terms, add a Lindblad ``T_2``
@@ -51,11 +49,11 @@ true
 ```
 
 `propagate` returns a NamedTuple: `ts`, `traces` (observable name to trajectory), `drift` (a
-trace-conservation diagnostic that should sit at the numerical floor), and `trajectory` (the coefficient
-vector at each sample). Relaxation enters through [`dissipator`](@ref) channels ([`decay`](@ref) for ``T_1``,
+trace-conservation diagnostic that should sit at the numerical floor), and `trajectory` (the per-sample
+coefficient vectors; `nothing` unless `save_trajectory = true`). Relaxation enters through [`dissipator`](@ref) channels ([`decay`](@ref) for ``T_1``,
 [`dephasing`](@ref) for ``T_2``, and more); physically derived models (dipolar, CSA, scalar, paramagnetic) are in [Relaxation Backends](@ref).
 
-## A Second Simulation: An Explicit Pulse
+## Pulse and Acquire
 
 The first run placed the spin in the transverse plane by hand. A real experiment gets there with a radio-frequency
 pulse, starting from the longitudinal (``z``) thermal state. That thermal equilibrium is [`polarized`](@ref)`(1, :z; m = ε)`
@@ -73,7 +71,7 @@ julia> seq = sequence(1, H, pulse(1; θ = pi/2, φ = pi/2, label = "90y"),
 julia> seq[1].duration ≈ (pi/2) / (2pi * 1e4)           # pulse length = tip angle / Rabi frequency
 true
 
-julia> c0z = state(basis, polarized(1, :z));            # thermal (z) start; the initial state is arbitrary, any state(...) term
+julia> c0z = state(basis, polarized(1, :z));            # thermal (z) start (any state(...) term works)
 
 julia> res2 = propagate_sequence(basis, seq, c0z; jumps = jumps,
                                  observables = ["mx" => total_spin_op(1, :x)]);
@@ -93,7 +91,7 @@ elements builds echoes and multi-pulse experiments; shaped and feedback control 
 
 ## Next Steps
 
-- The `scripts/tutorials/` directory: seven numbered, runnable walkthroughs of the library end to end: the
+- The `scripts/tutorials/` directory: numbered, runnable walkthroughs of the library end to end: the
   core spin-system workflow, the spin echo, relaxation and the NOE, chemical exchange, singlet order,
   grade-truncation scaling, and permutation symmetry (start with `01_spin_system.jl`).
 - [Grade Truncation and Polynomial State Space Scaling](@ref): the exactness condition and how to select ``k_{\max}``.

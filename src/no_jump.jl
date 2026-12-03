@@ -24,9 +24,6 @@ Pauli-dict product ([`op_mult`](@ref)); the anti-Hermitian part `-(i/2) Σ r_k L
 The complex eigenvalues of `dense_operator(H_nj, N)` give line positions (real part) and decay widths /
 linewidths (imaginary part) directly.
 
-!!! warning "Experimental"
-    Part of the conditional (no-jump) generator layer; not covered by the v1 stability guarantee.
-
 # Examples
 ```jldoctest
 julia> using LinearAlgebra: eigvals
@@ -77,9 +74,6 @@ between quantum jumps; `tr ρ(t)` decays from 1 as the no-jump survival probabil
 and grade projection as [`build_liouvillian`](@ref); feed the result to [`propagate`](@ref). Pauli
 representation (the workhorse) and the higher-spin tensor representation; the ladder representation is not
 covered.
-
-!!! warning "Experimental"
-    Part of the conditional (no-jump) generator layer; not covered by the v1 stability guarantee.
 
 # Examples
 ```jldoctest

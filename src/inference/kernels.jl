@@ -33,17 +33,89 @@ function _lm_step(θ, cost_cur, grad, H, costfn, bounds, λ;
     return θ, λ, false
 end
 
-# Central finite-difference Jacobian of a vector function `vecfn: θ -> Vector`, ε-scaled per parameter. Serves
-# the structural `:findiff` Fisher path and the separable residual Jacobian from one implementation.
-function _fd_jac(vecfn, θ; ε = 1e-5)
-    base = vecfn(θ); nθ = length(θ)
-    J = zeros(length(base), nθ)
+# Batched LM step: the same damping ladder as `_lm_step` (λ, grow·λ, grow²·λ, ...), but every trial point is
+# evaluated in ONE `mapper` batch and the first improving rung is taken, so the accepted step is identical to the
+# sequential `_lm_step`; only the number of cost evaluations changes (all rungs instead of up to the first success).
+# For expensive black-box costs evaluated on parallel workers. With `valfn` (e.g. the residual vector) the batch
+# evaluates valfn and `cost_of(θ, val)` gives each cost; the accepted rung's val is returned too, so the caller
+# needn't re-evaluate it. Returns (θ, λ, improved, val_or_nothing).
+function _lm_step_batched(θ, cost_cur, grad, H, costfn, bounds, λ; mapper = map, valfn = nothing,
+                          cost_of = nothing, grow = 4.0, shrink = 0.5, λmin = 1e-12, λmax = 1e10, tries = 8)
+    Hs = Symmetric(Matrix(H))
+    λs = [min(λ * grow^k, λmax) for k in 0:tries - 1]
+    trials = [_clamp(θ .+ (-((Hs + l * I) \ grad)), bounds) for l in λs]
+    vals = valfn === nothing ? nothing : mapper(valfn, trials)
+    costs = vals === nothing ? mapper(costfn, trials) : [cost_of(t, v) for (t, v) in zip(trials, vals)]
+    k = findfirst(<(cost_cur), costs)
+    k === nothing && return θ, λs[end], false, nothing
+    return trials[k], max(λs[k] * shrink, λmin), true, vals === nothing ? nothing : vals[k]
+end
+
+# Central finite-difference Jacobian of a vector function `vecfn: θ -> Vector`. Serves the structural `:findiff`
+# Fisher path, the separable residual Jacobian, and the black-box residual fitter from one implementation.
+# Step per parameter: ε·scale[a], with the default scale max(|θ_a|, 1). All 2·nθ evaluations are built first and
+# handed to `mapper` as ONE batch (default `map`; pass `pmap` to run a whole Jacobian wave on Distributed workers).
+function _fd_jac(vecfn, θ; ε = 1e-5, scale = nothing, mapper = map)
+    nθ = length(θ)
+    h = [ε * (scale === nothing ? max(abs(θ[a]), 1.0) : float(scale isa Number ? scale : scale[a])) for a in 1:nθ]
+    pts = Vector{typeof(copy(θ))}(undef, 2nθ)
     for a in 1:nθ
-        h = ε * max(abs(θ[a]), 1.0)
-        θp = copy(θ); θp[a] += h; θm = copy(θ); θm[a] -= h
-        J[:, a] = (vecfn(θp) .- vecfn(θm)) ./ (2h)
+        θp = copy(θ); θp[a] += h[a]; θm = copy(θ); θm[a] -= h[a]
+        pts[2a - 1] = θp; pts[2a] = θm
+    end
+    vals = mapper(vecfn, pts)
+    J = zeros(length(vals[1]), nθ)
+    for a in 1:nθ
+        J[:, a] = (vals[2a - 1] .- vals[2a]) ./ (2h[a])
     end
     return J
+end
+
+# Levenberg-Marquardt on a real residual stack: the shared loop behind the separable (VARPRO) fit and the black-box
+# `fit_residual`. Each iteration: r = stackfn(θ), J = jacfn(stackfn, θ), Gauss-Newton H = JᵀJ, grad = Jᵀr, then one
+# `_lm_step`. An optional GaussianPrior adds its MAP ridge (H += Λ, grad += Λ(θ-μ), cost += ½(θ-μ)ᵀΛ(θ-μ)). Stops
+# after `iters`, or after `patience` iterations whose cost change is <= tol. With `trialmapper` the damping ladder
+# is evaluated as one batch (`_lm_step_batched`; same accepted step). A one-entry cache of the last stackfn value
+# removes the repeated evaluations at the current point (start-of-iteration residual, the history cost), so with a
+# trialmapper no serial evaluation happens inside the loop. Returns (θ, history, λ, r) with r = stackfn(θ).
+function _lm_residual(stackfn, θ0; bounds = nothing, prior = nothing, iters::Int = 60, damping::Real = 1e-2,
+                      jacfn = (f, θ) -> _fd_jac(f, θ), tol::Real = 0.0, patience::Int = typemax(Int),
+                      verbose::Bool = false, label::String = "fit", trialmapper = nothing)
+    θ = copy(θ0); λ = float(damping); nθ = length(θ)
+    Λ = prior === nothing ? nothing : _prior_precision(prior, nθ)
+    pcost(θv) = Λ === nothing ? 0.0 : 0.5 * dot(θv .- prior.mean, Λ * (θv .- prior.mean))
+    last = Ref{Any}(nothing)                                 # (θ, stackfn(θ)) of the most recent evaluation
+    cstack = θv -> begin
+        c = last[]
+        (c !== nothing && c[1] == θv) && return c[2]
+        v = stackfn(θv); last[] = (copy(θv), v); return v
+    end
+    costfn = θv -> 0.5 * sum(abs2, cstack(θv)) + pcost(θv)
+    history = Float64[costfn(θ)]; stall = 0
+    for it in 1:iters
+        r0 = cstack(θ)
+        J = jacfn(stackfn, θ)
+        H = J' * J; grad = J' * r0; cost_cur = 0.5 * sum(abs2, r0)
+        if Λ !== nothing
+            d = θ .- prior.mean
+            H = H + Λ; grad = grad + Λ * d; cost_cur += 0.5 * dot(d, Λ * d)
+        end
+        if trialmapper === nothing
+            θ, λ, _ = _lm_step(θ, cost_cur, grad, H, costfn, bounds, λ)
+        else
+            θ, λ, ok, rv = _lm_step_batched(θ, cost_cur, grad, H, costfn, bounds, λ; mapper = trialmapper,
+                                            valfn = stackfn, cost_of = (t, v) -> 0.5 * sum(abs2, v) + pcost(t))
+            ok && (last[] = (copy(θ), rv))
+        end
+        push!(history, costfn(θ))
+        verbose && @info label iter=it cost=history[end] damping=λ
+        if abs(history[end - 1] - history[end]) <= tol
+            stall += 1; stall >= patience && break
+        else
+            stall = 0
+        end
+    end
+    return θ, history, λ, cstack(θ)
 end
 
 # Eigen-robust inverse of a (possibly rank-deficient) symmetric Fisher/Gram: a flat direction's variance is

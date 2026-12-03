@@ -128,14 +128,18 @@ const INF = RestrictedSpinDynamics.Inference
     end
 
     @testset "result-taking uncertainty(r)/flat_prior(r) reuse the fit context" begin
-        r = fit(basis, conds, Any[Jun=>1.5, Gun=>0.3]; optimizer = :natural, iters = 40)
+        # pass an explicit σ: this data is noise-free, so the residual-based σ̂ would be ~0 (exactly 0 under
+        # --check-bounds=yes), and a Cramer-Rao bound from a zero noise level is undefined (Inf weights -> NaN Fisher)
+        r = fit(basis, conds, Any[Jun=>1.5, Gun=>0.3]; optimizer = :natural, iters = 40, σ = 0.01)
         struct_hat = Any[r.terms[a] => r.params[a] for a in eachindex(r.terms)]   # what the clunky form rebuilt by hand
         @test uncertainty(r).stderr ≈ uncertainty(basis, conds, struct_hat; σ = r.sigma).stderr   # result form == triple form
         @test uncertainty(r).fisher ≈ uncertainty(basis, conds, struct_hat; σ = r.sigma).fisher
         rflat = fit(basis, conds, Any[Jun=>1.5, Gun=>0.3, Gun=>0.3]; optimizer = :natural, iters = 40,
-                    bounds = [nothing, (0.0, Inf), (0.0, Inf)])
+                    bounds = [nothing, (0.0, Inf), (0.0, Inf)], σ = 0.01)
         struct_flat = Any[rflat.terms[a] => rflat.params[a] for a in eachindex(rflat.terms)]
         @test flat_prior(rflat).precision ≈ flat_prior(basis, conds, struct_flat; σ = rflat.sigma).precision  # result == triple
+        # a zero/non-finite noise level (exact fit) gives a clear error, not a NaN Fisher that trips LAPACK
+        @test_throws ArgumentError uncertainty(basis, conds, struct_hat; σ = 0.0)
     end
 
     @testset "uncertainty: covariance symmetric/PSD, correlation well-formed" begin

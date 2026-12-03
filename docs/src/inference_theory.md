@@ -94,7 +94,9 @@ the identifiability onto this one matrix:
   Krylov propagator as the state, ``J`` is accurate to the propagator tolerance; there is no finite-difference
   step size trading truncation against roundoff. The `jac` option sets how the per-interval sensitivity
   propagates: `:forward` (first-order propagator derivative ``h\,G_a\,e^{h\mathcal{L}}``, the default),
-  `:frechet` (the exact dense Van Loan block exponential), or `:findiff` (central differences, the fallback).
+  `:frechet` (the exact dense Van Loan block exponential: it densifies the generator and every structural
+  operator at each timestep, O(dim^3) per step per parameter, so use it only as a small-system validation
+  reference), or `:findiff` (central differences, the fallback).
 - **Identifiability is the spectrum of ``F``.** Eigendecompose ``F = \sum_i \lambda_i v_i v_i^\top``: each
   eigenvector ``v_i`` is a combination of parameters, and its eigenvalue ``\lambda_i`` is the information the
   data carry about that combination, so the error bar along ``v_i`` is ``1/\sqrt{\lambda_i}``. A large
@@ -140,7 +142,7 @@ residual sum of squares ``\mathrm{RSS} = \sum_k |m_k - d_k|^2`` and log-likeliho
 
 Both score the misfit ``-2\ell`` plus a penalty on ``k``: the Akaike criterion with its small-sample correction
 (AICc), and the Bayesian information criterion (BIC), which penalizes each parameter more heavily (``k\log n``
-against ``2k``) and so favours simpler models as the data grows. Lower wins; an extra coupling earns its place
+against ``2k``) and so favors simpler models as the data grows. Lower wins; an extra coupling earns its place
 only when it lowers AICc or BIC, not when it lowers RSS alone.
 
 BIC approximates the Bayesian evidence ``Z = \int e^{-C(\theta)}\,\pi(\theta)\,d\theta``, the probability the
@@ -154,14 +156,14 @@ regardless of mechanism, so a discriminating experiment, not a lower AICc, is wh
 Scale the system to three spins at offsets ``[0, 1, 2.5]``, observed at three fields, and fit one noisy
 ``\langle I^+\rangle`` FID per field to a shared parameter set. The coupling ``J_{12}`` is pinned tightly:
 [`fit`](@ref RestrictedSpinDynamics.Inference.fit) recovers it to 0.12% with a Cramer-Rao bar of ``\pm 0.005``
-Hz. The fit must also report what the data cannot pin. Modelling the single effective dephasing as a sum of a
+Hz. The fit must also report what the data cannot pin. Modeling the single effective dephasing as a sum of a
 homogeneous and an inhomogeneous rate on the same ``\mathcal D[I_z]`` channel asks for two numbers that enter
 only through their sum, so their difference is a flat direction.
 
 [`uncertainty`](@ref RestrictedSpinDynamics.Inference.uncertainty) finds it. The Fisher spectrum has one
 eigenvalue at ``5\times10^{-11}`` against ``\sim\!10^{4}`` for the pinned directions; its eigenvector is the
 ``(-0.71, 0.71)`` difference of the two rates, and their correlation is exactly ``-1``. The sum of the two rates
-is pinned at ``1.002`` (true value ``1.0``); the split is not.
+is pinned at ``1.002`` Hz (true value ``1.0`` Hz); the split is not.
 [`fit_report`](@ref RestrictedSpinDynamics.Inference.fit_report) renders the split as a flat direction rather
 than a confident zero. Resolving it needs a spin echo, not a better fit.
 
@@ -264,7 +266,7 @@ read) obeys
 K_3 \;=\; C_{12} + C_{23} - C_{13} \;\le\; 1 ,
 ```
 
-while quantum mechanics reaches the Lüders bound ``3/2``. The two-time correlators come from the quantum
+while quantum mechanics reaches the Luders bound ``3/2``. The two-time correlators come from the quantum
 regression theorem evaluated through the propagator,
 
 ```math

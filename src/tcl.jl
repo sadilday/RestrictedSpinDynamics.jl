@@ -14,8 +14,6 @@ At `:tcl2`, `K(t) = P𝓛P + P𝓛Q M(t) Q𝓛P` with `M(t) = (e^{Q𝓛Q t} - I)
 `K(t) = U̇_PP(t) U_PP(t)⁻¹` from the full block propagator (all orders in the coupling). Build with
 [`tcl_generator`](@ref) and step with [`propagate`](@ref).
 
-!!! warning "Experimental"
-    See [`tcl_generator`](@ref) for the accuracy and breakdown of each `order`.
 """
 struct TCLGenerator
     basis::RestrictedBasis
@@ -88,12 +86,6 @@ a pseudomode embedding. Both `order`s interpolate `K(0) = P𝓛P` (no leakage ye
 Intermediate orders (TCL4, ...) are deliberately not offered: they require the ordered-cumulant multi-time
 integrals with no closed form past second order and are rarely worth it when `:exact` is available.
 
-!!! warning "Experimental"
-    Neither order is the exact *dynamics* that [`memory_kernel`](@ref) gives; for guaranteed-exact dynamics
-    use that. `:exact` here is the exact time-local *generator*, which shares the genuine TCL singularity:
-    when `U_PP(t)` (resp. the `:tcl2` `K(t)`) loses invertibility at strong coupling the propagation diverges
-    ([`propagate`](@ref) warns), so use [`memory_kernel`](@ref) there.
-
 # Examples
 ```jldoctest
 julia> b = restricted_basis(2, 2);
@@ -151,6 +143,7 @@ julia> length(res.ts)
 ```
 """
 function propagate(model::TCLGenerator, c0, ts; observables, complement0 = nothing)
+    observables = _obs_pairs(observables)
     nP = model.nP
     length(c0) == nP ||
         throw(DimensionMismatch("c0 must be over the kept basis (length $nP, got $(length(c0)))"))

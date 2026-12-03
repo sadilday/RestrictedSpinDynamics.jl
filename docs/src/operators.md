@@ -6,7 +6,7 @@ spherical-tensor `TensorDict`s built with a `radix` argument, covered on the [Hi
 The Hamiltonian named-term composer is on the [Hamiltonian Terms](@ref) page; the composable
 initial-state layer is on [States & Spin Systems](@ref).
 
-The engine is N-polymorphic: **basis dimension** sets the limit, which spin count bounds only loosely. For
+The engine is N-polymorphic: the **basis dimension** sets the limit, not the spin count. For
 `N ≤ 64` a Pauli string is the fast UInt64 `(x, z)` bit tableau; past that, operators transparently dispatch to the
 sparse grade-scaled labels (`SparsePauliLabel`, `SparseLadderLabel`, `SparseSpinTensorLabel`), and an
 oversized problem is rejected by the `max_dim` budget (`BasisTooLargeError`) rather than a hard
@@ -29,8 +29,10 @@ collective_pm
 field_component
 op_mult
 op_add
+op_scale
 op_comm
 dipolar_constant
+dd_cross_correlation
 ```
 
 ## Observables & State Construction
@@ -88,6 +90,35 @@ their `rates`, and the transition constructor `σ(α, β, k)`, ready for `meanfi
 Mind the state-labeling convention: QuantumCumulants uses `1 = ground, 2 = excited`, opposite RSD's `|e> = 1`,
 so `σz = σ22 - σ11` and the excited-to-ground lowering is `σ(2, 1, k)`. `spin_contract` itself needs no extra
 packages; only the `to_quantumcumulants` render step requires `using RestrictedSpinDynamics, QuantumCumulants`.
+
+### Adding a coil mode: the continuous-variable contract
+
+A [`ModelContract`](@ref) is a `SpinContract` plus one bosonic coil mode: the Tavis-Cummings cell of a spin
+ensemble radiating into a cavity/coil field (the RASER). [`model_contract`](@ref) builds it two ways: from an
+explicit spin model plus coil keywords (`coil_omega`, the per-spin `coupling` ``g_k``, and the coil loss
+`cavity_loss` ``\kappa``), or *derived* from an existing spin-boson ([`spinboson_hamiltonian`](@ref)) model by
+parsing it into the neutral pieces, so one source of truth feeds both RSD's grade engine and the external
+closure. The [`BosonMapping`](@ref) axis picks how the collective spin is represented downstream:
+[`TwoLevel`](@ref) keeps the spins as emitters (the cumulant-closure path), while [`HolsteinPrimakoff`](@ref),
+[`DysonMaleev`](@ref), [`Villain`](@ref), and [`Schwinger`](@ref) bosonize it under different trade-offs.
+
+```julia
+using RestrictedSpinDynamics, QuantumCumulants
+
+N        = 2
+H        = hamiltonian(zeeman(N, [0.0, 0.0]))                 # resonant spins (coil frame)
+jumps    = [(spin_pm(N, k, -1), 0.1) for k in 1:N]            # σ⁻ decay on each spin
+contract = model_contract(N, H, jumps;
+                          coil_omega = 0.0, coupling = 0.3, cavity_loss = 1.0, mapping = TwoLevel())
+
+qc  = to_quantumcumulants(contract)                           # -> (; h, H, J, rates, a, σ): now carries the coil `a`
+eqs = meanfield([qc.a, qc.σ(2, 1, 1)], qc.H, qc.J; rates = qc.rates)   # coil + spin mean-field equations
+```
+
+The rendered tuple now carries the coil operator `a` alongside the spin transition `σ`, so `meanfield` closes
+over both. The dense exact-Fock twin of this same cell (for small ``N`` and low occupation, with no closure)
+is the [Exact-Fock Engine](@ref); the grade-truncated moment picture is the [Bosonic and Spin-Boson
+Systems](@ref "Bosonic Modes and Spin-Boson Systems") guide.
 
 ```@autodocs
 Modules = [RestrictedSpinDynamics]

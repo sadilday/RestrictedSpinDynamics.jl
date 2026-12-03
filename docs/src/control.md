@@ -16,11 +16,6 @@ forward and one backward propagation**, independent of the number of parameters.
 same basis as the forward dynamics, truncated by grade, so pulse and parameter design inherit the polynomial
 scaling of the package.
 
-!!! warning "Experimental"
-
-    The control/GRAPE surface is experimental; the API may still change. It is validated against central
-    finite differences in `test/test_control.jl` and `scripts/validation/validate_grape.jl`.
-
 ## The Control Problem
 
 A control problem pairs a [`modulation`](@ref) (the drift plus the control drives) with a
@@ -90,26 +85,25 @@ not the right handle:
 
 ## The Adjoint Gradient
 
-[`control_gradient`](@ref) is the engine underneath [`grape`](@ref): one forward trajectory and one backward
-costate sweep (seeded by the objective) yield every parameter gradient at once, since control amplitudes and
-structural parameters carry the identical adjoint gradient `Re<λ, G·c>` and differ only in the time reduction
-(one value per interval versus summed over the window). The forward trajectory and the backward costate are
-the two sides of [trace duality](@ref "The Adjoint and Trace Duality"), the Schrodinger and Heisenberg
-pictures of the same expectation.
+[`control_gradient`](@ref) drives [`grape`](@ref): it propagates the state forward, seeds the costate from the
+objective, and sweeps it back, reading every parameter gradient off that single return trip. Controls and
+structural parameters share one adjoint gradient, `Re<λ, G·c>`, and differ only in how it reduces over time:
+one value per interval for a pulse amplitude, a single window sum for a structural parameter. Forward
+trajectory and backward costate are the two sides of [trace duality](@ref "The Adjoint and Trace Duality"),
+the Schrodinger and Heisenberg pictures of one expectation.
 
 Structural parameters ride that same adjoint. The `structural` argument to [`control`](@ref) declares tunable
 drift parameters (a coherent term or jump list of unit strength added as `θ_a·∂𝓛/∂θ_a`), so GRAPE optimizes
-couplings and rates alongside the pulses; this is how a handle on engineered dissipation or a gain bias (the
-pH2 rate a SABRE RASER actually turns) enters the optimization.
+couplings and rates alongside the pulses. That is how engineered dissipation, or a gain parameter like the
+pH2 delivery rate of a SABRE RASER, enters the optimization.
 
 The downstream layer for the inverse problem (system identification and state estimation) reuses this adjoint;
 it lives in the [Inference](@ref "Inference (System ID & State Estimation)") submodule.
 
 ## Worked Examples: Gradient-Based Control
 
-One forward and one backward propagation differentiate any objective through the restricted-basis dynamics, so
-the same [`control`](@ref)/[`grape`](@ref) call solves different control problems by swapping only the
-objective, and where the knob is not a bare waveform, the actuator chain.
+The same [`control`](@ref)/[`grape`](@ref) call solves different control problems by swapping only the
+objective, and, where the knob is not a bare waveform, the actuator chain.
 
 ```julia
 prob = control(mod, objective; bounds = (-8.0, 8.0), actuators = ...)   # objective is the only variable

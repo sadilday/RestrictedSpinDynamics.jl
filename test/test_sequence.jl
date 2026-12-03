@@ -215,6 +215,61 @@ end
     println("modulation tests defined")
 end
 
+@testset "superoperator drives + reset_super (flow-replacement channel)" begin
+    using RestrictedSpinDynamics: build_liouvillian, steady_state, expect, dense_operator, singlet_refresh,
+                                  reachable_basis, propagate
+    N = 3; b = restricted_basis(N, 3)
+    # (1) the reset to the singlet equals RSD's singlet_refresh jump channel, exactly
+    S = ComplexF64[0, 1, -1, 0] ./ sqrt(2)
+    Rs = reset_super(b, (1, 2), S * S')
+    Lj = build_liouvillian(b, PauliDict(); jumps = singlet_refresh(N, 1, 2, 1.0), check_sector = false)
+    @test maximum(abs.(Rs .- Lj)) < 1e-12
+    # (2) a random mixed target on sites (2, 3): the steady state reproduces its local expectations
+    A = randn(Xoshiro(4), ComplexF64, 4, 4); ρt = A * A'; ρt ./= tr(ρt)
+    # (spin 1 gets its own T1 channel so the steady state is unique; the reset alone leaves spin 1 undriven)
+    c = steady_state(b, reset_super(b, (2, 3), ρt) +
+                        build_liouvillian(b, PauliDict(); jumps = thermal_relaxation(N, (1,), 1.0), check_sector = false))
+    for a in 1:3, (sB, sC) in ((1, 0), (0, 1))
+        op2 = sB == 1 ? spin_op(2, 1, a) : spin_op(2, 2, a)          # the same operator in the 2-spin target frame
+        opN = sB == 1 ? spin_op(N, 2, a) : spin_op(N, 3, a)
+        @test real(expect(b, c, opN)) ≈ real(tr(Matrix(dense_operator(op2, 2)) * ρt)) atol = 1e-10
+    end
+    # (3) a matrix drive propagates exactly like the equivalent jump drive
+    H = hamiltonian(zeeman(N, [1.0, 3.0, 5.0]), jcoupling(N, 1, 2, 2.0))
+    c0 = product_state_coeffs(b; mags = [(0.3, 0.0, 0.1), (0.0, 0.2, 0.0), (0.0, 0.0, -0.4)])
+    env = t -> 0.5 + 0.3 * sin(t)
+    obs = ["x1" => spin_op(N, 1, 1), "z2" => spin_op(N, 2, 3)]
+    ts = collect(0.0:0.05:2.0)
+    rj = propagate(b, modulation(N, H, drive(singlet_refresh(N, 1, 2, 1.0), env)), c0, ts; observables = obs)
+    rm = propagate(b, modulation(N, H, drive(Rs, env)), c0, ts; observables = obs)
+    for o in ("x1", "z2"); @test maximum(abs.(rj.traces[o] .- rm.traces[o])) < 1e-9; end
+    # (4) guards: wrong size, and reachability cannot flood a precomputed superoperator
+    @test_throws ArgumentError propagate(b, modulation(N, H, drive(spzeros(ComplexF64, 3, 3), env)), c0, ts; observables = obs)
+    @test_throws ArgumentError reachable_basis(N, 3, modulation(N, H, drive(Rs, env)), (b, c0))
+    @test_throws ArgumentError reset_super(b, (1, 2), ones(ComplexF64, 3, 3))
+    # (5) symmetry-adapted basis (spins 2, 3 equivalent): an invariant whole-molecule reset propagates exactly as on
+    # the plain basis, and non-invariant targets / class-splitting sites are refused
+    sym = SpinClasses(N, [[2, 3]]); bs = restricted_basis(N, 3; symmetry = sym)
+    Hs = hamiltonian(zeeman(N, [1.0, 4.0, 4.0]), jcoupling(N, 1, 2, 2.0), jcoupling(N, 1, 3, 2.0), jcoupling(N, 2, 3, -7.0))
+    D3(op) = Matrix(dense_operator(op, N))
+    E8 = Matrix{ComplexF64}(I, 8, 8)
+    ρs = (E8 ./ 8 .- 0.3 .* D3(spin_op(N, 1, 3)) ./ 4 .+ 0.2 .* (D3(spin_op(N, 2, 3)) .+ D3(spin_op(N, 3, 3))) ./ 4 .+
+          0.1 .* (D3(op_mult(spin_op(N, 1, 3), spin_op(N, 2, 3), N)) .+ D3(op_mult(spin_op(N, 1, 3), spin_op(N, 3, 3), N))))
+    mags = [(0.2, 0.0, -0.3), (0.05, 0.0, 0.1), (0.05, 0.0, 0.1)]
+    obs_s = ["x" => total_spin_op(N, 1), "z1" => spin_op(N, 1, 3)]
+    ms(bb) = modulation(N, Hs, drive(reset_super(bb, 1:N, ρs), env); jumps = dissipator(dephasing(N, 1:N, 0.7)))
+    rp = propagate(b, ms(b), product_state_coeffs(b; mags = mags), ts; observables = obs_s)
+    rs = propagate(bs, ms(bs), product_state_coeffs(bs; mags = mags), ts; observables = obs_s)
+    @test length(bs) < length(b)
+    for o in ("x", "z1"); @test maximum(abs.(rp.traces[o] .- rs.traces[o])) < 1e-9; end
+    ρbad = E8 ./ 8 .+ 0.2 .* D3(spin_op(N, 2, 3)) ./ 4                # polarizes spin 2 but not its partner 3
+    @test_throws ArgumentError reset_super(bs, 1:N, ρbad)
+    @test_throws ArgumentError reset_super(bs, (1, 2), E8[1:4, 1:4] ./ 4)   # splits the class {2, 3}
+    # roundoff-level orbit straddling the 1e-14 drop cut (d = 1.1e-14 on spin 2, 0.9e-14 on spin 3): invariant
+    ρcut = ρs .+ 2.2e-14 .* D3(spin_op(N, 2, 3)) .+ 1.8e-14 .* D3(spin_op(N, 3, 3))
+    @test reset_super(bs, 1:N, ρcut) ≈ reset_super(bs, 1:N, ρs) atol = 1e-12
+end
+
 @testset "test_envelopes" begin
     # envelope library: named gain shapes u(t) for a `drive`, plus the composite adiabatic_drive builder.
     # Scalar envelopes are checked by their defining mathematical properties (peak, symmetry, support, edges);
@@ -343,6 +398,21 @@ end
     # Convention (NMR / equilibrium): the RASER self-drive with rate>0 relaxes toward the +z equilibrium, so
     # -z is the inverted / unstable / radiating pole. The full-dissipative reference is the raising jump D[S⁺].
     
+    @testset "sequence trajectory is opt-in (save_trajectory)" begin
+        b2 = restricted_basis(2, 2)
+        seq = sequence(2, hamiltonian(zeeman(2, [0.0, 10.0])), pulse(1:2; θ = π/2), acquire(0.05); ω1 = 2π*1000)
+        c02 = state(b2, polarized(1:2, :z))
+        jm = dissipator(decay(2, 1:2, 1.0))
+        obs2 = ["mz" => total_spin_op(2, 3)]
+        r0 = propagate_sequence(b2, seq, c02; jumps = jm, observables = obs2, samples_per_segment = 2)
+        @test r0.trajectory === nothing                      # default: no O(dim x samples) retention
+        rt = propagate_sequence(b2, seq, c02; jumps = jm, observables = obs2, samples_per_segment = 2,
+                                save_trajectory = true)
+        @test length(rt.trajectory) == length(rt.ts)
+        @test rt.trajectory[end] == rt.final_state
+        @test rt.traces["mz"] == r0.traces["mz"]             # gating changes retention, not dynamics
+    end
+
     @testset "feedback: constant Selective == linear modulation" begin
         # A Selective gain that ignores ctx (constant) must reproduce the linear pre-sampled path, which itself
         # matches the static build_liouvillian - so the nonlinear stepper collapses to linear when state-blind.
@@ -412,7 +482,53 @@ end
         @test maximum(abs.(Sperp .- Sp_an)) < 5e-3                   # matches sech
         @test maximum(Mmag) - minimum(Mmag) < 1e-2                   # |M| rigid (mean-field conserves the dipole)
     end
-    
+
+    @testset "feedback: matrix-free :rk4 == :heun, and sech/tanh" begin
+        # :rk4 never assembles L or calls Krylov; it must reproduce the same closed loop (and the exact BPA solution).
+        N = 2; Γ = 100.0; ε = 0.02
+        b = restricted_basis(N, N)
+        H = hamiltonian(zeeman(N, [3.0, -2.0]), jcoupling(N, 1, 2, 4.0))
+        mod = modulation(N, H, _raser_self_drive(N, 1:N; rate = Γ)...;
+                         jumps = dissipator(dephasing(N, 1:N, 2.0)))
+        c0 = product_state_coeffs(b; mags = [(ε, 0.0, -0.5), (0.0, 0.0, -0.5)])
+        ts = collect(0.0:1e-3:0.3)
+        obs = ["Sz" => total_spin_op(N, 3), "Sx" => total_spin_op(N, 1)]
+        rh = propagate_modulation(b, mod, c0, ts; observables = obs, order = :heun, dt = 2.5e-5)
+        rr = propagate_modulation(b, mod, c0, ts; observables = obs, order = :rk4, dt = 2.5e-4)
+        for (name, _) in obs
+            @test maximum(abs.(rr.traces[name] .- rh.traces[name])) < 1e-4
+        end
+        @test real(rr.traces["Sz"][end]) > 0.5                       # the inverted pair flipped
+        # single spin: exact Bloembergen-Pound-Augustine tanh, as the :heun gate above
+        b1 = restricted_basis(1, 1); M0 = 0.5; Γ1 = 200.0
+        m1 = modulation(1, hamiltonian(zeeman(1, [0.0])), _raser_self_drive(1, 1; rate = Γ1)...)
+        t1 = collect(0.0:1e-4:0.09)
+        r1 = propagate_modulation(b1, m1, product_state_coeffs(b1; mags = [(ε, 0.0, -0.5)]), t1;
+                                  observables = ["Sz" => total_spin_op(1, 3), "Sx" => total_spin_op(1, 1),
+                                                 "Sy" => total_spin_op(1, 2)], order = :rk4)
+        Sp = sqrt.(real.(r1.traces["Sx"]) .^ 2 .+ real.(r1.traces["Sy"]) .^ 2)
+        td = t1[argmax(Sp)]; τr = 1 / (Γ1 * M0)
+        @test maximum(abs.(real.(r1.traces["Sz"]) .- M0 .* tanh.((t1 .- td) ./ τr))) < 5e-3
+        # an unstable step is reported, not silently returned
+        # multirate: a weak dipolar pair as `slow` == the same jumps inside the fast generator
+        dd = [(op, 1.0) for op in dipolar_operators(N, 1, 2; coords = [(0.0, 0.0, 0.0), (0.0, 0.0, 1.8)],
+                                                    gammas = [2.675e8, 2.675e8])]
+        dd = [(L, 2e-11) for (L, _) in dd]                            # ~ (2π·20 kHz)^2 · 2e-11 ≈ 0.3 /s
+        mall = modulation(N, H, _raser_self_drive(N, 1:N; rate = Γ)...;
+                          jumps = vcat(dissipator(dephasing(N, 1:N, 2.0)), dd))
+        rall = propagate_modulation(b, mall, c0, ts; observables = obs, order = :rk4, dt = 2.5e-4)
+        rsl = propagate_modulation(b, mod, c0, ts; observables = obs, order = :rk4, dt = 2.5e-4,
+                                   slow = dd, slow_dt = 2.5e-3)
+        for (name, _) in obs
+            @test maximum(abs.(rsl.traces[name] .- rall.traces[name])) < 2e-3
+        end
+        @test maximum(abs.(rall.traces["Sz"] .- rr.traces["Sz"])) > 1e-4   # the slow term is not negligible here
+        @test_throws ArgumentError propagate_modulation(b, mod, c0, ts; observables = obs, order = :heun, slow = dd)
+        # (1 kHz Zeeman at dt = 1 ms: h·ω ≈ 6.3, beyond the RK4 imaginary-axis limit ≈ 2.83, so it grows to Inf)
+        mfast = modulation(N, hamiltonian(zeeman(N, [1000.0, 0.0])), _raser_self_drive(N, 1:N; rate = Γ)...)
+        @test_throws ErrorException propagate_modulation(b, mfast, c0, [0.0, 2.0]; observables = obs, order = :rk4, dt = 1e-3)
+    end
+
     @testset "feedback: grade-1 mean-field self-starts vs dissipative D[S⁺]" begin
         # The honest contrast (what mean-field keeps vs discards), all from an inverted (-z) collective seed:
         #  (ii) feedback grade-1  -> coherent burst (Sperp ~ N/2), |M| RIGID (no back-action)

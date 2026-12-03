@@ -35,6 +35,17 @@ bounded by the ratio `||H_2|| / ||R_1||`. Their per-order norm `|rho_k|^2` is th
 the trajectory-weighted flow meter in [Reachability, Control, and the Adaptive Basis](@ref); the exact algebraic version is the
 [`dla_report`](@ref) grade floor.
 
+[Liu, Tang, Zhai](@id ref-liu-krylov-2023), "Krylov complexity in open quantum systems," Phys. Rev. Research 5,
+033085 (2023). https://doi.org/10.1103/PhysRevResearch.5.033085. Krylov complexity measures operator growth
+along the Lanczos basis, the field-theory counterpart of growth in correlation-order (grade) space. Under
+Lindbladian evolution the recursion becomes a non-Hermitian tight-binding chain whose on-site loss grows
+linearly with the basis index, because dissipation couples to operator size (`d_n ~ n`), the grade-weighted
+drain `Γ_g ~ g γ` the package reads off the generator ([`grade_flow_horizon`](@ref)). Past a threshold the loss
+opens a spectral gap whose edge-localized modes cap the long-time complexity at a finite value far below the
+closed system, the dissipation-as-cutoff mechanism behind the finite grade horizon in [The Convergence Rate](@ref).
+Their closed-system growth is faster than ballistic for chaotic couplings, matching the collective regime there
+rather than the local ballistic one.
+
 [Kuprov](@id ref-kuprov-2023), *Spin: From Basic Symmetries to Quantum Optimal Control* (Springer, 2023).
 https://doi.org/10.1007/978-3-031-05607-9. Frames spin dynamics in controllability / reachability /
 observability terms and develops GRAPE optimal control, the same system-theoretic language used here for
@@ -89,6 +100,21 @@ secular GKSL dissipator with the classical spectral density weighted by the Scho
 `exp(-beta*omega/2)`, giving a completely positive generator that relaxes to the Boltzmann state even far
 from equilibrium (unlike the inhomogeneous master equation). The basis for [`bengs_levitt_jumps`](@ref),
 [`davies_jumps`](@ref), and the `thermalize` flag of the Zeeman-secular backends.
+
+[de Groot, Mazur](@id ref-degroot-mazur), *Non-Equilibrium Thermodynamics* (North-Holland, 1962; Dover, 1984),
+Ch. 14, "Irreversible Processes in Polarized Systems." The classical irreversible-thermodynamics of
+magnetization relaxation: the entropy balance with its nonnegative production `σ ≥ 0`, the Debye/Bloch
+relaxation of the polarization, and the linear `α`/`β` internal variables that generalize single-time Debye
+theory. The grade hierarchy is the microscopic, nonlinear generalization: the magnetization is grade 1, their
+internal variables are the higher grades coupled through the open moment hierarchy, and the entropy monotone is
+the Lindblad version of their `σ ≥ 0`. The classical anchor for the thermodynamic direction in
+[The Convergence Rate](@ref).
+
+[Spohn](@id ref-spohn-1978), "Entropy production for quantum dynamical semigroups," J. Math. Phys. 19, 1227
+(1978). https://doi.org/10.1063/1.523789. For a completely-positive (GKSL) semigroup with a faithful stationary
+state `ρ_ss`, the relative entropy `D(ρ(t) ‖ ρ_ss)` decreases monotonically and the entropy production is
+nonnegative, a Lyapunov function (c-function) for the dissipative flow. The rigorous half of the thermodynamic
+direction in [The Convergence Rate](@ref): the quantum generalization of the de Groot-Mazur `σ ≥ 0`.
 
 Schofield, "Space-Time Correlation Function Formalism for Slow Neutron Scattering," Phys. Rev. Lett. 4,
 239 (1960). https://doi.org/10.1103/PhysRevLett.4.239. Origin of the quantum detailed-balance (Schofield)
@@ -163,6 +189,12 @@ evaluates the time-convolutionless `M(t) = (e^{Q𝓛Q t} - I)(Q𝓛Q)⁻¹` in a
 with a phenomenological exponential memory kernel, embedded as a local generator on the state plus one
 auxiliary memory mode.
 
+[Huang, Kuo, Lambert, Cirio, et al.](@id ref-heomjl), "HierarchicalEOM.jl: An efficient Julia framework for
+hierarchical equations of motion in open quantum systems," Commun. Phys. 6, 313 (2023).
+https://doi.org/10.1038/s42005-023-01427-2. The dedicated standalone HEOM solver (bosonic and fermionic baths,
+stationary states, full auxiliary-density-operator dynamics) that RSD's grade-truncated [`heom_generator`](@ref)
+complements. See [Non-Markovian Dynamics](@ref).
+
 ## Symmetry Adaptation
 
 Dixon, "High speed computation of group characters," Numer. Math. 10, 446 (1967).
@@ -225,6 +257,34 @@ Technometrics 12, 55 (1970). https://doi.org/10.1080/00401706.1970.10488634. The
 ill-conditioned least-squares estimate, equivalently a Gaussian prior on the parameters (Tikhonov
 regularization). [`GaussianPrior`](@ref RestrictedSpinDynamics.Inference.GaussianPrior) is its general form,
 and [`flat_prior`](@ref RestrictedSpinDynamics.Inference.flat_prior) ridges only the flat Fisher directions.
+
+## Continuous-Variable and Cavity-QED Closure
+
+[Tavis, Cummings](@id ref-tavis-cummings), "Exact solution for an N-molecule-radiation-field Hamiltonian,"
+Phys. Rev. 170, 379 (1968). https://doi.org/10.1103/PhysRev.170.379. The `N`-spin generalization of the
+Jaynes-Cummings model: `N` two-level emitters coupled to one quantized mode under the rotating-wave
+approximation, the cavity-QED cell carried by [`spinboson_hamiltonian`](@ref) and [`model_contract`](@ref).
+
+[Holstein, Primakoff](@id ref-holstein-primakoff), "Field dependence of the intrinsic domain magnetization of
+a ferromagnet," Phys. Rev. 58, 1098 (1940). https://doi.org/10.1103/PhysRev.58.1098; Dyson, "General theory of
+spin-wave interactions," Phys. Rev. 102, 1217 (1956); Maleev, Zh. Eksp. Teor. Fiz. 33, 1010 (1957). The
+collective-spin-to-boson transformations behind the [`BosonMapping`](@ref) axis: the exact Hermitian
+[`HolsteinPrimakoff`](@ref) with its `√(2S-a†a)` branch point and its low-excitation Taylor truncation
+([`HolsteinPrimakoffTaylor`](@ref)), and the exact polynomial non-Hermitian [`DysonMaleev`](@ref) that stays
+bounded at strong drive.
+
+[Plankensteiner, Hotter, Ritsch](@id ref-quantumcumulants), "QuantumCumulants.jl: A Julia framework for
+generalized mean-field equations in open quantum systems," Quantum 6, 617 (2022).
+https://doi.org/10.22331/q-2022-01-04-617. The symbolic cumulant-expansion backend that
+[`to_quantumcumulants`](@ref) renders a [`SpinContract`](@ref)/[`ModelContract`](@ref) into: it derives the
+mean-field equations of motion to a chosen cumulant order, the independent second-quantized closure RSD's
+grade-truncated engine is cross-checked against.
+
+[Caldeira, Leggett](@id ref-caldeira-leggett), "Quantum tunnelling in a dissipative system," Ann. Phys. 149,
+374 (1983). https://doi.org/10.1016/0003-4916(83)90202-6. The system-plus-bath (quantum Brownian motion) model
+behind [`caldeira_leggett_relaxation`](@ref): a mode's damping and thermal occupation derived from the bath spectral
+density `J(ω)` and temperature rather than set phenomenologically, the bosonic analogue of the spin
+Redfield/Davies backends ([`dephasing_bath_relaxation`](@ref) is its pure-dephasing sibling).
 
 [Akaike](@id ref-aic), "A new look at the statistical model identification," IEEE Trans. Automat. Control 19,
 716 (1974). https://doi.org/10.1109/TAC.1974.1100705; [Hurvich, Tsai](@id ref-aicc), "Regression and time

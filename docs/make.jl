@@ -6,16 +6,8 @@ using RestrictedSpinDynamics
 # helpers are internal (unexported) for v1 but still doctested, so bring them into the doctest scope too.
 DocMeta.setdocmeta!(RestrictedSpinDynamics, :DocTestSetup,
                     :(using RestrictedSpinDynamics;
-                      using RestrictedSpinDynamics: sabre, sabre_rate, singlet_refresh, tunneling_exchange;
-                      # bosonic / spin-boson symbols are unexported in v0.9.1 (deferred to v0.9.2) but still
-                      # doctested; bring them into the doctest scope.
-                      using RestrictedSpinDynamics: BosonLabel, BOSON_ID, BosonDict, bgrade, bweight, boson_mult,
-                          boson_comm, bop_mult, bop_dag, bcreate, bdestroy, bnumber, boson_hamiltonian,
-                          boson_dissipator, caldeira_leggett, dephasing_bath, boson_moment_generator, moment_expect,
-                          normal_modes, SpinBosonLabel, SPINBOSON_ID, SpinBosonDict, sbgrade, sbweight, sb_mult,
-                          sbop_mult, sbop_dag, sb_from_ladder, sb_from_boson, sb_sigma_plus, sb_sigma_minus,
-                          sb_sigma_z, sb_create, sb_destroy, sb_number, spinboson_hamiltonian, spinboson_dissipator,
-                          polariton, spinboson_moment_generator);
+                      using LinearAlgebra;          # diag/etc. used by the dense_operator (Fock render) doctests
+                      using RestrictedSpinDynamics: sabre, sabre_rate, singlet_refresh, tunneling_exchange);
                     recursive = true)
 
 # Pages are grouped to mirror the subsystem grouping of the `export` list in
@@ -57,13 +49,15 @@ makedocs(
             "Reachability, Control, and the Adaptive Basis" => "guide_basis_reduction.md",
             "Control and Pulse Optimization" => "control.md",
             "Inference and System Identification" => "inference_theory.md",
-            "Higher-Spin (Experimental)" => "higher_spin.md",
+            "Higher-Spin" => "higher_spin.md",
+            "Bosonic and Spin-Boson Systems" => "guide_bosonic.md",
+            "Non-Markovian Dynamics" => "guide_non_markovian.md",
             "Reduced Dynamics (Nakajima-Zwanzig)" => "guide_nakajima_zwanzig.md",
             "Relaxation Backends" => "relaxation_backends.md",
             "Zero- and Ultralow-Field (ZULF)" => "guide_zulf.md",
         ],
         "Reference" => [
-            "Pauli, Ladder & Tensor Algebra" => "algebra.md",
+            "Pauli, Ladder, Tensor & Bosonic Algebra" => "algebra.md",
             "Basis & Symmetry" => "basis.md",
             "Operators & Observables" => "operators.md",
             "Hamiltonian Terms" => "hamiltonians.md",
@@ -72,6 +66,7 @@ makedocs(
             "Chemical Exchange & Stochastic Liouville" => "exchange.md",
             "Liouvillian & Leakage" => "liouvillian.md",
             "Time Propagation" => "propagation.md",
+            "Exact-Fock Engine" => "fock.md",
             "Run Logging" => "guide_logging.md",
         ],
         "Submodules" => [

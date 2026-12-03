@@ -3,8 +3,7 @@
 The Nakajima-Zwanzig (NZ) formalism produces the exact closed equation of motion for a chosen part of a
 system's state, expressed through a projection superoperator. It is the formal setting for grade truncation
 and the reachable-basis restriction: both are choices of projector, and the operator this package calls the
-leakage is one factor of the NZ memory kernel. The first three sections develop the theory; the last two
-give the correspondence with the code.
+leakage is one factor of the NZ memory kernel.
 
 ## Projection Superoperators
 
@@ -78,7 +77,7 @@ The three terms are, in order:
 ## Markovian and Time-Convolutionless Limits
 
 If the kernel decays on a correlation time short compared with the evolution of ``\rho_{\mathcal P}``, the
-history integral localises in time,
+history integral localizes in time,
 
 ```math
 \int_0^{t}\!\mathcal{K}(t-s)\,\rho_{\mathcal P}(s)\,ds
@@ -91,12 +90,14 @@ of ``\mathcal{Q}\mathcal{L}\mathcal{Q}``, so this limit holds exactly when the d
 which is the detectability and stabilizability of the dropped modes in
 [Reachability, Control, and the Adaptive Basis](@ref).
 
-Because ``\mathcal{Q}\mathcal{L}\mathcal{Q}`` is non-normal, "stable" here means more than a negative
-spectral abscissa: ``e^{\mathcal{Q}\mathcal{L}\mathcal{Q}\,\tau}`` can amplify transiently before it decays,
-and while that transient lasts the kernel is not short. The right test is therefore the transient envelope
+``\mathcal{Q}\mathcal{L}\mathcal{Q}`` is non-normal, so a negative spectral abscissa alone does not make
+the kernel short: ``e^{\mathcal{Q}\mathcal{L}\mathcal{Q}\,\tau}`` can amplify transiently before it decays
+(the transient-growth theory is on [Spectral (Contour)](@ref)), and while that transient lasts the kernel
+is not short. The right test is therefore the transient envelope
 ``\lVert e^{\mathcal{Q}\mathcal{L}\mathcal{Q}\,\tau}\rVert`` and the kernel norm ``\lVert\mathcal{K}(\tau)\rVert``
-themselves; the eigenvalues alone miss the transient. [`stabilizable`](@ref) / [`detectable`](@ref) at `level = :transient`
-report exactly these: the numerical abscissa (``\omega<0`` certifies monotone decay, no transient), the
+themselves. [`stabilizable`](@ref) / [`detectable`](@ref) at `level = :transient`
+report exactly these: the numerical abscissa ``\omega`` (the largest instantaneous growth rate;
+``\omega<0`` certifies monotone decay, no transient), the
 two-sided Kreiss bracket ([`RestrictedSpinDynamics.Spectral.kreiss_bracket`](@ref), enclosing
 ``\sup_\tau\lVert e^{\mathcal{Q}\mathcal{L}\mathcal{Q}\,\tau}\rVert`` between its lower and upper bounds), the measured envelope
 ([`RestrictedSpinDynamics.Spectral.transient_bound`](@ref)), and the kernel peak and integral
@@ -117,7 +118,7 @@ its history and produces a time-local generator
 \dot\rho_{\mathcal P}(t) = \mathcal{G}(t)\,\rho_{\mathcal P}(t),
 ```
 
-with no convolution: the same content reorganised, and the natural language for a time-dependent generator. It
+with no convolution: the same content reorganized, and the natural language for a time-dependent generator. It
 is also the setting for a state-dependent (feedback) generator, which the projection reaches through its
 linearization (see [Reachability, Control, and the Adaptive Basis](@ref)).
 
@@ -184,17 +185,29 @@ finite-dimensional, the Laplace-domain kernel
 is exactly *rational*, with poles at the eigenvalues of ``\mathcal{Q}\mathcal{L}\mathcal{Q}``. The route
 [`memory_kernel`](@ref) takes: (1) partition into the ``P``/``Q`` sub-blocks, as
 [`effective_liouvillian`](@ref) does; (2) read the pole/residue form of ``\tilde{\mathcal{K}}(s)`` by
-diagonalizing (or block-Schur, guarding non-normality with the [Spectral (Contour)](@ref) `eigstructure` /
-`petermann_factor` tools) ``\mathcal{Q}\mathcal{L}\mathcal{Q}``, exact with all poles, or reduced to the
-dominant (slowest, largest-residue) ones; (3) embed each retained pole as one auxiliary memory block, the
-same local embedding the post-Markovian [`pome`](@ref) uses for its single exponential mode; and (4) step the
-enlarged generator with the ordinary [`propagate`](@ref) `expv` stepper, no new time-stepping machinery. A
-contour-Laplace (Bromwich) inversion of ``[\,s - \mathcal{P}\mathcal{L}\mathcal{P} - \tilde{\mathcal{K}}(s)\,]^{-1}``,
-built from the Spectral resolvent quadrature, is the independent correctness check, and
-[`effective_liouvillian`](@ref) is the single-term (pole-free) limit of this construction.
+diagonalizing ``\mathcal{Q}\mathcal{L}\mathcal{Q}`` (or block-Schur, guarding non-normality with the
+[Spectral (Contour)](@ref) `eigstructure` / `petermann_factor` tools), exact with all poles (`rank = :all`), or
+reduced to the dominant ones by integrated weight ``\|R_j\| / |\mathrm{Re}\,\lambda_j|`` (residue magnitude over
+decay rate, the area each mode contributes to the kernel); (3) embed each retained pole as one auxiliary memory
+block, the same local embedding the post-Markovian [`pome`](@ref) uses for its single exponential mode; and (4)
+step the enlarged generator with the ordinary [`propagate`](@ref) `expv` stepper, no new time-stepping
+machinery. The retained set is completed to conjugate pairs: ``\mathcal{Q}\mathcal{L}\mathcal{Q}`` is real, so
+its spectrum is conjugate-symmetric, and keeping both members of each pair leaves the embedded generator real
+and Hermiticity-preserving. A contour-Laplace (Bromwich) inversion of
+``[\,s - \mathcal{P}\mathcal{L}\mathcal{P} - \tilde{\mathcal{K}}(s)\,]^{-1}``, built from the Spectral resolvent
+quadrature, is the independent correctness check, and [`effective_liouvillian`](@ref) is the single-term
+(pole-free) limit of this construction.
+
+A second reduction, `method = :balanced`, replaces pole selection with balanced residualization of the
+realization ``(\mathcal{Q}\mathcal{L}\mathcal{Q},\,\mathcal{Q}\mathcal{L}\mathcal{P},\,\mathcal{P}\mathcal{L}\mathcal{Q})``:
+it keeps the ``N`` dominant Hankel modes, DC-matched so the Markovian shift is preserved, with the bound
+``\|\Sigma - \Sigma_N\|_\infty \le 2\sum_{j>N}\sigma_j`` on the Hankel singular values (`tol` selects the
+minimal ``N`` meeting it). It stays real through the real Gramians rather than by pairing poles. Both
+reductions preserve Hermiticity of the reduced generator; neither guarantees complete positivity, so a reduced
+``\rho_P`` propagator is a faithful trace of the kept observables, not necessarily a valid Lindbladian.
 
 The **time-convolutionless** alternative ([`tcl_generator`](@ref), Breuer & Petruccione Ch. 9.2) trades the
-memory convolution for a compact time-LOCAL generator
+memory convolution for a compact *time-local* generator
 ``K(t) = \mathcal{P}\mathcal{L}\mathcal{P} + \mathcal{P}\mathcal{L}\mathcal{Q}\,M(t)\,\mathcal{Q}\mathcal{L}\mathcal{P}``,
 ``M(t) = \int_0^t e^{\mathcal{Q}\mathcal{L}\mathcal{Q} s}\,ds``, on the kept subspace alone, no pseudomode
 embedding. It interpolates ``K(0) = \mathcal{P}\mathcal{L}\mathcal{P}`` and ``K(\infty) =``
@@ -266,8 +279,8 @@ are the accurate and the comfortable choice at once. Reach for them in this orde
 - [`tcl_generator`](@ref): avoid here. The time-local second-order generator goes unstable in exactly this
   regime (the TCL breakdown noted above).
 
-Two regime-specific caveats follow from motional narrowing. The induced retained rate scales as
-``J^2/\Gamma`` and so *decreases* as the complement gets faster, which makes the retained dynamics
+Two caveats follow from that motionally-narrowed ``J^2/\Gamma`` rate, which *decreases* as the complement
+gets faster and so makes the retained dynamics
 **long-lived** at strong coupling. First, a reduction's small error in that rate or amplitude then accumulates
 over the longer window, so the late-time error can grow with ``\Gamma`` even while the transient (peak) error
 shrinks. Second, the Markovian reductions drop ``\rho_{\mathcal Q}(0)``, and the resulting slow-mode amplitude
@@ -303,12 +316,12 @@ For shell ``g`` with block ``\mathcal{L}_{gg}`` and inner retained space ``S`` (
   numerical abscissa and ``T_g`` its [`RestrictedSpinDynamics.Spectral.transient_bound`](@ref) peak.
 
 Normalizing each ``w_g`` by the total complement weight makes the single knob `err_tol` a dimensionless
-fraction of the complement's influence: peeling outward-in, each shell takes the coarsest admissible tier
-(drop ``<`` Markovian ``<`` memory ``<`` exact in cost) that keeps the running budget below `err_tol`, yielding
-three cutoffs ``k_{\text{exact}} \le k_{\text{memory}} \le k_{\text{markov}}``. The budget `err_est` is a
-*monotone indicator* of the observable error, not a strict bound (static operator-norm proxies cannot bound a
-trajectory tightly); `err_tol`` \to 0`` recovers the full dynamics exactly, and the scale is calibrated per
-system by comparing [`grade_reduce`](@ref) against the full run.
+fraction of the complement's influence. Peeling outward-in, each shell takes the coarsest admissible tier
+(drop ``<`` Markovian ``<`` memory ``<`` exact in cost) that keeps the running budget below `err_tol`,
+yielding three cutoffs ``k_{\text{exact}} \le k_{\text{memory}} \le k_{\text{markov}}``. The budget
+`err_est` is a *monotone indicator* of the observable error, not a strict bound, since static operator-norm
+proxies cannot bound a trajectory tightly. `err_tol` ``\to 0`` recovers the full dynamics exactly;
+calibrate the scale per system by comparing [`grade_reduce`](@ref) against the full run.
 
 An initial state that populates the **memory** region is handled by the Nakajima-Zwanzig inhomogeneity
 ``I(t) = \mathcal{P}\mathcal{L}\mathcal{Q}\,e^{\mathcal{Q}\mathcal{L}\mathcal{Q} t}\,\rho_Q(0)`` (Breuer &
@@ -353,7 +366,13 @@ window.
 
 Applying the same split to a bath rather than a grade cap is the standard derivation of the relaxation
 backends: take ``\mathcal{P}`` the projector onto the system and a reference bath state, expand the kernel to
-second order (Born) and localise it in time (Markov), and it becomes the Redfield or Lindblad dissipator;
+second order (Born) and localize it in time (Markov), and it becomes the Redfield or Lindblad dissipator;
 retaining the kernel to all orders for a classical bath is the stochastic-Liouville route. [Relaxation
 Backends](@ref) presents that construction from the bath side; this is the same algebra from the truncation
 side.
+
+For a *quantum* (bosonic) bath where neither the Born nor the Markov step is acceptable, the
+[`heom_generator`](@ref) hierarchy is the numerically-exact alternative: rather than *reduce* the Liouvillian
+over a complement, it *extends* it with a tower of auxiliary density operators that carry the bath memory
+exactly (the non-perturbative sibling of [`memory_kernel`](@ref)/[`tcl_generator`](@ref)). See
+[Hierarchical Equations of Motion (HEOM)](@ref).

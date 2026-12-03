@@ -26,8 +26,8 @@ For a transform beyond the named edges, write a custom `(from_basis, to_basis) -
 an [`Exchange`](@ref) edge directly.
 
 Assemble a network from [`compartment`](@ref)s with [`exchange`](@ref) (explicit edges) and propagate it in
-one call. It returns an [`ExchangeNetwork`](@ref) that [`propagate`](@ref) steps, returning per-compartment
-named traces; it assembles the stacked generator and advances it for you. A dissolution / re-association pair
+one call: the returned [`ExchangeNetwork`](@ref) assembles the stacked generator, and [`propagate`](@ref)
+steps it directly, returning per-compartment named traces. A dissolution / re-association pair
 on a site block is the parahydrogen-exchange (SABRE/PHIP) pattern (bound complex <-> free pool, [Barskiy Eq.
 72](@ref ref-barskiy)); the field-specific convenience wrappers for it are earmarked for a later tailored
 submodule, so build it from the named edges directly:

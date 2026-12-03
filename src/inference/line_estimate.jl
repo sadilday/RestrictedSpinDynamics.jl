@@ -8,9 +8,6 @@
     hsvd(fid, dt; order = nothing, rtol = 1e-2)
         -> (; freqs, damping, amplitudes, poles, order, singular_values)
 
-!!! warning "Experimental"
-    Part of the `Inference` line-estimation layer; not covered by the v1 stability guarantee.
-
 Estimate the lines of a complex free-induction decay `fid` sampled at interval `dt`, with no cost function and
 no starting guess. Models the signal as a sum of damped complex exponentials `Σ_k a_k exp((i 2π f_k - λ_k) t)`
 and recovers them by a Hankel-matrix SVD and the pole shift-invariance (HSVD / matrix pencil). Returns the line

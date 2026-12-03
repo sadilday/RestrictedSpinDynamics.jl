@@ -6,7 +6,11 @@
 # refines), and `grape` is checked to ascend the objective. Two inequivalent spins (a Zeeman offset) so the
 # J-coupling gradient is not symmetry-pinned to zero.
 using Test, RestrictedSpinDynamics, LinearAlgebra
-using RestrictedSpinDynamics: TransientGain, OperatingPoint, ness_gradient   # held off the public surface; still tested
+using RestrictedSpinDynamics: TransientGain, OperatingPoint, ness_gradient, floquet_gradient,   # held off the public surface; still tested
+    spinboson_hamiltonian, spinboson_relaxation, spinboson_moment_generator,
+    sb_number, sb_create, sb_destroy, sb_sigma_plus, sb_sigma_minus, moment_expect,
+    SPINBOSON_ID, lookup, hilbert_dim, _obs_covector, _initial_amplitudes,
+    boson_hamiltonian, boson_relaxation, bnumber, bcreate, bdestroy, BOSON_ID
 using RestrictedSpinDynamics.Inference: tomography   # tomography moved to the Inference submodule
 
 @testset verbose = true "control / GRAPE" begin
@@ -257,6 +261,17 @@ using RestrictedSpinDynamics.Inference: tomography   # tomography moved to the I
         fdA = (Jop(ampenv(εop)) - Jop(ampenv(-εop))) / (2εop)
         @test abs(gop.amplitudes[1, k]) > 1e-4
         @test isapprox(gop.amplitudes[1, k], fdA; atol = 1e-6, rtol = 1e-5)
+
+        # per-site targeting: a per-site setpoint vector + per-site weights (hold sites at DIFFERENT levels).
+        objps = OperatingPoint([spin_op(N,1,3), spin_op(N,2,3)], [0.05, 0.20];
+                               ceiling = 0.3, barrier = 4.0, balance = 2.0, site_weights = [1.0, 3.0])
+        probps = control(mod, objps; structural = struct0)
+        _, gps = control_gradient(basis, probps, c0, ts; method = :frechet)
+        Jps(p) = control_gradient(basis, p, c0, ts; method = :frechet)[1]
+        sp2 = copy(struct0); sp2[1] = (sp2[1][1], sp2[1][2] + εop)
+        sm2 = copy(struct0); sm2[1] = (sm2[1][1], sm2[1][2] - εop)
+        fdps = (Jps(control(mod, objps; structural = sp2)) - Jps(control(mod, objps; structural = sm2))) / (2εop)
+        @test isapprox(gps.params[1], fdps; atol = 1e-6, rtol = 1e-5)
     end
 
     @testset "Actuator (lag + saturation) command gradient == central FD" begin
@@ -371,5 +386,118 @@ using RestrictedSpinDynamics.Inference: tomography   # tomography moved to the I
         @test all(k -> isapprox(real(hd * res.trajectory[k][id]), 1.0; atol = 1e-8), eachindex(res.trajectory))  # Tr ρ = 1
         @test all(k -> abs(imag(res.trajectory[k][id])) < 1e-8, eachindex(res.trajectory))                       # trace stays real
         @test all(s -> bloch(res.final_state, s) <= 1 + 1e-6, 1:N)                                               # physical Bloch marginals
+    end
+
+    # The differentiable control layer (GRAPE/adjoint) runs on the spin-boson (RFD) MOMENT basis, not just the
+    # spin Pauli basis: drift via spinboson_moment_generator, coherent SpinBosonDict drive lowering, and the
+    # moment-picture observable covector. Two gates: (i) the covector carries NO spin-engine normalization -
+    # the state is m_α = ⟨monomial_α⟩, so ⟨O⟩ = o·m with raw coefficients (the 2^N/grade/dagger trace factors
+    # of ρ = Σ c_α P_α must NOT appear); (ii) the exact Fréchet gradient matches central FD, same gate as above.
+    @testset "spin-boson (RFD) moment-basis control: covector normalization + Fréchet gradient == central FD" begin
+        nb = restricted_basis(1, 4; spinboson = true, nmode = 1)
+        numop = sb_number(1)                                         # a†a
+        # (i) moment covector = raw coefficient at lookup(monomial); FD cannot see a mis-scaled covector.
+        mt = zeros(ComplexF64, length(nb)); mt[lookup(nb, SPINBOSON_ID)] = 1.0
+        mt[lookup(nb, first(keys(numop)))] = 2.5                     # set ⟨a†a⟩ = 2.5 directly
+        @test expect(nb, mt, numop) ≈ 2.5
+        @test expect(nb, mt, numop) ≈ moment_expect(nb, mt, numop)
+
+        Hd   = spinboson_hamiltonian(1; detuning = 1.0)             # Δ·a†a drift
+        bath = spinboson_relaxation(1; cavity_loss = 0.2)          # D[a] at 0.2
+        xq   = merge(+, sb_create(1), sb_destroy(1))               # coherent quadrature drive a† + a
+        tsb  = collect(0.0:0.05:1.0); Mb = length(tsb) - 1
+        c0b  = zeros(ComplexF64, length(nb)); c0b[lookup(nb, SPINBOSON_ID)] = 1.0   # vacuum ⊗ mixed spin (valid)
+        A0b  = 0.3
+        mkprob(col) = control(modulation(1, Hd,
+            drive(xq, t -> col[clamp(searchsortedlast(tsb, t), 1, Mb)]); jumps = bath), MaximizeExpectation(numop))
+        probb = control(modulation(1, Hd, drive(xq, t -> A0b); jumps = bath), MaximizeExpectation(numop))
+        Jb, gb = control_gradient(nb, probb, c0b, tsb; method = :frechet)
+        # the control objective value matches an INDEPENDENT forward (propagate) - catches a forward-path bug
+        fwd = propagate(nb, modulation(1, Hd, drive(xq, t -> A0b); jumps = bath), c0b, tsb;
+                        observables = ["n" => numop], dt = tsb[2], sector_check = false)
+        @test real(fwd.traces["n"][end]) ≈ Jb atol = 1e-10
+        # (ii) exact gradient == central FD on an amplitude interval
+        εb = 1e-5; kb = Mb ÷ 2
+        Jamp(dv) = (col = fill(A0b, Mb); col[kb] += dv; control_gradient(nb, mkprob(col), c0b, tsb; method = :frechet)[1])
+        fdb = (Jamp(εb) - Jamp(-εb)) / (2εb)
+        @test abs(gb.amplitudes[1, kb]) > 1e-4
+        @test isapprox(gb.amplitudes[1, kb], fdb; atol = 1e-6, rtol = 1e-5)
+        # grape ascends the cavity photon number
+        resb = grape(nb, probb, c0b, tsb; iters = 60, optimizer = :adam, lr = 0.3)
+        @test resb.value > Jb + 1e-6
+    end
+
+    # Boson-only (pure CV) control: the v0.9.2 twin of the spin-boson path above, over a bosonic
+    # restricted_basis(...; boson=true) and the boson_moment_generator. Same two gates.
+    @testset "boson-only (CV) moment-basis control: covector normalization + Fréchet gradient == central FD" begin
+        nb = restricted_basis(1, 4; boson = true, nmode = 1)
+        numop = bnumber(1)                                           # a†a
+        mt = zeros(ComplexF64, length(nb)); mt[lookup(nb, BOSON_ID)] = 1.0
+        mt[lookup(nb, first(keys(numop)))] = 2.5
+        @test expect(nb, mt, numop) ≈ 2.5
+        @test expect(nb, mt, numop) ≈ moment_expect(nb, mt, numop)
+
+        Hd   = boson_hamiltonian(; detuning = 1.0)                  # Δ·a†a
+        bath = boson_relaxation(; cavity_loss = 0.2)               # D[a]
+        xq   = merge(+, bcreate(1), bdestroy(1))                   # a† + a
+        tsb  = collect(0.0:0.05:1.0); Mb = length(tsb) - 1
+        c0b  = zeros(ComplexF64, length(nb)); c0b[lookup(nb, BOSON_ID)] = 1.0   # vacuum
+        A0b  = 0.3
+        mkprob(col) = control(modulation(1, Hd,
+            drive(xq, t -> col[clamp(searchsortedlast(tsb, t), 1, Mb)]); jumps = bath), MaximizeExpectation(numop))
+        probb = control(modulation(1, Hd, drive(xq, t -> A0b); jumps = bath), MaximizeExpectation(numop))
+        Jb, gb = control_gradient(nb, probb, c0b, tsb; method = :frechet)
+        fwd = propagate(nb, modulation(1, Hd, drive(xq, t -> A0b); jumps = bath), c0b, tsb;
+                        observables = ["n" => numop], dt = tsb[2], sector_check = false)
+        @test real(fwd.traces["n"][end]) ≈ Jb atol = 1e-10
+        εb = 1e-5; kb = Mb ÷ 2
+        Jamp(dv) = (col = fill(A0b, Mb); col[kb] += dv; control_gradient(nb, mkprob(col), c0b, tsb; method = :frechet)[1])
+        fdb = (Jamp(εb) - Jamp(-εb)) / (2εb)
+        @test abs(gb.amplitudes[1, kb]) > 1e-4
+        @test isapprox(gb.amplitudes[1, kb], fdb; atol = 1e-6, rtol = 1e-5)
+        resb = grape(nb, probb, c0b, tsb; iters = 60, optimizer = :adam, lr = 0.3)
+        @test resb.value > Jb + 1e-6
+    end
+
+    # floquet_gradient: the adjoint through the PERIODICALLY-DRIVEN steady state (fixed point of the one-period
+    # propagator), differentiating the objective wrt BOTH the periodic pulse amplitudes and the structural
+    # params. Checked against an INDEPENDENT Floquet-NESS forward (generators assembled directly from
+    # spinboson_moment_generator, fixed point solved from scratch) so it catches an assembly OR an adjoint bug.
+    @testset "floquet_gradient (periodically-driven NESS adjoint) == central FD" begin
+        fb = restricted_basis(1, 3; spinboson = true, nmode = 1)
+        nf = length(fb); idf = lookup(fb, SPINBOSON_ID)
+        σx = merge(+, sb_sigma_plus(1), sb_sigma_minus(1))
+        H0 = spinboson_hamiltonian(1; detuning = 0.8, tc_coupling = 0.9)
+        jf = spinboson_relaxation(1; cavity_loss = 0.6, spin_pump = 0.7, spin_decay = 0.2)
+        numop = sb_number(1)                                     # structural knob + objective: detuning / ⟨a†a⟩
+        θ0 = [0.4]
+        Tp = 0.5; Mf = 4; tsf = collect(range(0.0, Tp; length = Mf + 1)); hf = fill(Tp/Mf, Mf)
+        env(t) = 0.5 + 0.6*sin(2π*t/Tp)                         # one period of a nontrivial drive waveform
+        modf = modulation(1, H0, drive(σx, env); jumps = jf)
+        probf = control(modf, MaximizeExpectation(numop); structural = [(numop, θ0[1])])
+
+        # independent forward J(U, θ): 𝓛_k = 𝓛_drift + θ·G_θ + u_k·G_x, Floquet fixed point, ⟨a†a⟩
+        Ldrift = Matrix(spinboson_moment_generator(fb, H0; jumps = jf))
+        Gx = Matrix(spinboson_moment_generator(fb, σx; jumps = Tuple{typeof(σx),Float64}[]))
+        Gθ = Matrix(spinboson_moment_generator(fb, numop; jumps = Tuple{typeof(σx),Float64}[]))
+        oO = _obs_covector(fb, numop)
+        function Jind(U, θ)
+            Um = Matrix{ComplexF64}(I, nf, nf)
+            for k in 1:Mf; Um = exp(hf[k] .* (Ldrift .+ θ[1].*Gθ .+ U[1,k].*Gx)) * Um; end
+            A = Um - I; A[idf,:] .= 0; A[idf,idf] = hilbert_dim(fb); b = zeros(ComplexF64, nf); b[idf] = 1
+            real(sum(oO .* (A \ b)))
+        end
+
+        U0 = _initial_amplitudes(probf, tsf)
+        rf = floquet_gradient(fb, probf, tsf; trace = 1.0)
+        @test rf.J ≈ Jind(U0, θ0) atol = 1e-10                  # value matches the independent forward
+        εf = 1e-6
+        fdu(k) = (Up=copy(U0); Um=copy(U0); Up[1,k]+=εf; Um[1,k]-=εf; (Jind(Up,θ0)-Jind(Um,θ0))/(2εf))
+        for k in 1:Mf
+            @test abs(rf.grad.amplitudes[1,k]) > 1e-4
+            @test isapprox(rf.grad.amplitudes[1,k], fdu(k); atol = 1e-7, rtol = 1e-5)
+        end
+        fdθ = (Jind(U0,[θ0[1]+εf]) - Jind(U0,[θ0[1]-εf]))/(2εf)
+        @test isapprox(rf.grad.params[1], fdθ; atol = 1e-7, rtol = 1e-5)
     end
 end

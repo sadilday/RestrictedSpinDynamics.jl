@@ -1,10 +1,5 @@
 # Average Hamiltonian (AHT)
 
-!!! warning "Experimental"
-    `RestrictedSpinDynamics.AHT` is a small, lightly experimental design layer and is prone to
-    change: its API is not covered by the v1 stability guarantee. See
-    [Public API & Stability](@ref "V1 Public API & Stability").
-
 !!! note "Access"
     These names are **not** brought in by `using RestrictedSpinDynamics`. Reach them with
     `using RestrictedSpinDynamics.AHT` (then `spin_operators`, `hard_pulse`, ... are in scope), or call them

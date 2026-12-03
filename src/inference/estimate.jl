@@ -43,7 +43,8 @@ function tomography(basis::RestrictedBasis, observables, values)
     end
     y = ComplexF64.(collect(values))
     rc = _rank_condition(svdvals(M))
-    c = M \ y                                               # least-squares (tall M) / min-norm (wide M)
+    c = rc.rank < d ? pinv(M) * y : M \ y                   # truncated-SVD min-norm when M is rank-deficient
+                                                            # (collinear observables); plain LSQ otherwise
     return (; coeffs = c, residual = norm(M * c - y), rank = rc.rank, dim = d,
             condition = rc.condition, complete = (rc.rank == d))
 end
@@ -351,9 +352,6 @@ end
 """
     MovingHorizonTD
 
-!!! warning "Experimental"
-    Part of the `Inference` state-estimation layer; not covered by the v1 stability guarantee.
-
 Recursive moving-horizon estimator for a time-dependent generator (build with
 [`moving_horizon`](@ref)`(basis, mod::Modulation, ...)`, advance with [`step!`](@ref)). It holds the
 [`modulation`](@ref RestrictedSpinDynamics.modulation) and an absolute-time cursor, and re-forms the window
@@ -373,9 +371,6 @@ end
 """
     moving_horizon(basis, mod::Modulation, ops, dt; window, t0 = 0.0, Q = 1e-4, weights = 1.0,
                    trace = 1.0, ridge = 1e-9, prior = nothing, krylov_m = 30) -> MovingHorizonTD
-
-!!! warning "Experimental"
-    Part of the `Inference` state-estimation layer; not covered by the v1 stability guarantee.
 
 Time-dependent recursive MHE, the `Modulation` form of [`moving_horizon`](@ref). The known drives make the
 generator vary over the window, so there is no cached propagator. Each [`step!`](@ref) solves the current window

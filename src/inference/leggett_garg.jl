@@ -54,9 +54,6 @@ end
     leggett_garg(basis, L, Q, times; state = nothing, sigma = 0.0)
         -> (; K3, correlators, bound, luders, violation, margin, sigma_K, pK, q2)
 
-!!! warning "Experimental"
-    Part of the `Inference` Leggett-Garg layer; not covered by the v1 stability guarantee.
-
 Test [macrorealism](@ref ref-leggett-garg) on a time-invariant Liouvillian `L` for a dichotomic observable `Q` (a `PauliDict`) measured
 at three `times`. `K3 = C12 + C23 - C13` comes from the normalized two-time regression correlators, computed by
 quantum regression through [`propagate`](@ref). `state` is the initial coefficient vector (default maximally
@@ -95,6 +92,8 @@ function leggett_garg(basis::RestrictedBasis, L, Q, times; state = nothing, sigm
     ocov = _obs_covector(basis, Q)
     ci = [_evolve(basis, L, c0, t[i] - t[1]) for i in 1:3]           # ρ(t_i)
     q2 = [real(sum(ocov .* _left_apply(basis, Q, ci[i]))) for i in 1:3]   # ⟨Q²⟩ at each t_i
+    all(>(0), q2) || throw(ArgumentError("leggett_garg: ⟨Q²⟩ = 0 at one of the measurement times - the " *
+        "dichotomic observable Q must have nonzero variance for the normalized correlators (pass a Q with ⟨Q²⟩ > 0)"))
     function corr(i, j)                                              # normalized C(t_i, t_j), j > i
         Y = _evolve(basis, L, _left_apply(basis, Q, ci[i]), t[j] - t[i])
         return real(sum(ocov .* Y)) / sqrt(q2[i] * q2[j])

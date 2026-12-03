@@ -128,6 +128,8 @@ julia> lookup(b, identity_label(b))        # the identity sits at index 1
 identity_label(::Type{PauliLabel})  = PAULI_ID
 identity_label(::Type{LadderLabel}) = LADDER_ID
 identity_label(::Type{SpinTensorLabel{B}}) where {B} = spin_tensor_id(B)   # higher-spin
+identity_label(::Type{BosonLabel})     = BOSON_ID                         # CV moment picture (v0.9.2)
+identity_label(::Type{SpinBosonLabel}) = SPINBOSON_ID                     # mixed CV-DV moment picture (v0.9.3)
 identity_label(b::RestrictedBasis{I,L}) where {I,L} = identity_label(L)
 
 # subsets of 1:N of size k, lexicographic, no external dep.
@@ -597,6 +599,30 @@ function _ladder_basis(N::Int, kmax::Int, w::Int, index::Symbol)
     return RestrictedBasis(N, kmax, labels, _build_index(labels, index), w)
 end
 
+"""
+    boson_basis(nmode, kmax; number = nothing, index = :auto) -> RestrictedBasis
+
+Grade-truncated bosonic (CV) basis: every normal-ordered monomial `∏ₖ a†ₖ^{mₖ} aₖ^{nₖ}` on `nmode` modes with
+total grade `Σ(mₖ+nₖ) ≤ kmax`, optionally restricted to net photon number `Σ(mₖ-nₖ) == number`. A
+moment/Heisenberg object; pair it with [`boson_moment_generator`](@ref). The explicit
+constructor behind `restricted_basis(nmode, kmax; boson = true)`; here the first positional is unambiguously
+the mode count (parallels [`spin_tensor_basis`](@ref)).
+"""
+boson_basis(nmode::Int, kmax::Int; number::Union{Nothing,Int} = nothing, index::Symbol = :auto) =
+    _boson_basis(nmode, kmax, number, index)
+
+"""
+    spinboson_basis(nspin, nmode, kmax; number = nothing, index = :auto) -> RestrictedBasis
+
+Grade-truncated mixed spin-boson basis: every `(spin ladder string) ⊗ (boson monomial)` on `nspin` spins and
+`nmode` modes with total grade `lgrade + bgrade ≤ kmax`, optionally restricted to excitation number
+`sbweight == number`. A moment/Heisenberg object; pair it with [`spinboson_moment_generator`](@ref). The
+explicit constructor behind `restricted_basis(nspin, kmax; spinboson = true, nmode = …)`, with a stable
+positional signature (`nspin` then `nmode`).
+"""
+spinboson_basis(nspin::Int, nmode::Int, kmax::Int; number::Union{Nothing,Int} = nothing, index::Symbol = :auto) =
+    _spinboson_basis(nspin, nmode, kmax, number, index)
+
 # Bosonic monomial basis: every normal-ordered ∏ a†ₖ^{mₖ} aₖ^{nₖ} on N modes with total grade
 # Σ(mₖ+nₖ) ≤ kmax, optionally restricted to net photon number Σ(mₖ-nₖ) == `number`. Unlike the spin
 # bases this is a moment/Heisenberg object (see boson.jl); pair it with `boson_moment_generator`.
@@ -665,10 +691,6 @@ so [`hilbert_dim`](@ref) returns `prod(radix)`. A `weight = w` keyword restricts
 coherence-order sector (`Σ q = w`), an exact S_z-block that composes with `symmetry`. Pair with
 [`tensor_op`](@ref) terms and the [`build_liouvillian`](@ref) tensor dispatch.
 
-!!! warning "Experimental"
-    This is the lower-level constructor;
-    prefer `restricted_basis(N, kmax; radix = ...)` as the unified entry point. The surface (basis,
-    state, operator constructors) is still being unified into the spin-1/2 API, so it may change.
 """
 function spin_tensor_basis(N::Int, kmax::Int, radix::AbstractVector{<:Integer};
                            index::Symbol = :auto, symmetry = nothing,
@@ -1023,4 +1045,183 @@ function dla_dimension(N::Int, generators::Vector{PauliLabel})
         frontier = newstrings
     end
     return length(seen)
+end
+
+# ------------------------------------------------------------------------------------------------------
+# Spinach-compatible IK (interaction-topology) basis schemes, as explicit label enumerations over the
+# coupling graph. Dimensions verified against spynach 0.7.0 (the Python Spinach kernel) on chain and
+# star graphs; see test_basis_ik in test/test_algebra.jl.
+
+"""
+    ik_labels(N, J; scheme = :IK1, inter_level = 3, jtol = 0.0, weight = nothing,
+              max_dim = 10_000_000) -> Vector{PauliLabel} or Vector{LadderLabel}
+
+The Pauli-string labels of a Spinach-style IK-restricted basis over the coupling graph of `J`
+(a symmetric matrix; an edge where `abs(J[i, j]) > jtol`):
+
+- `scheme = :IK0`: every support of size <= `inter_level`; identical to plain grade truncation
+  (`restricted_basis(N, inter_level)`), listed for completeness.
+- `scheme = :IK1`: supports contained in some connected coupling-graph set of size <= `inter_level`
+  (so a next-nearest pair enters at `inter_level = 3` through the connecting spin).
+- `scheme = :IK2`: supports contained in the closed neighbourhood of some spin (a center plus all of
+  its direct partners), with no size cap. On a dense coupling graph this grows as `4^(deg+1)` and the
+  enumeration aborts once the label count would exceed `max_dim`.
+
+`weight = w` composes the IK support rule with a coherence-order block (the Spinach `projections` idea):
+the labels switch to the ladder representation and keep only strings of spin weight `w`. For a
+weight-conserving generator detected in one coherence order this is an exact evaluation of the same
+IK-truncated dynamics in a much smaller space, at the same IK truncation error (strychnine IK-1: 5,764
+Cartesian labels drop to 1,288 at `weight = -1`, giving the same FID 10x faster).
+
+Unlike grade truncation, an IK restriction is generally not closed under the generator; it is a
+Spinach-style controlled approximation, so validate against a grade-capped run on a subset. Build the
+basis with [`ik_basis`](@ref) or hand the labels to `restricted_basis(N, kmax, labels)`.
+
+# Examples
+```jldoctest
+julia> J = [0 7.0 0; 7.0 0 7.0; 0 7.0 0];
+
+julia> length(ik_labels(3, J; scheme = :IK1, inter_level = 2))   # singletons + adjacent pairs + identity
+28
+```
+"""
+function ik_labels(N::Int, J::AbstractMatrix; scheme::Symbol = :IK1, inter_level::Int = 3,
+                   jtol::Real = 0.0, weight::Union{Nothing,Int} = nothing, max_dim::Int = 10_000_000)
+    N <= 64 || throw(ArgumentError("ik_labels supports N <= 64 (PauliLabel tableau)"))
+    size(J) == (N, N) || throw(DimensionMismatch("J must be N x N"))
+    scheme in (:IK0, :IK1, :IK2) || throw(ArgumentError("scheme must be :IK0, :IK1 or :IK2 (got :$scheme)"))
+    inter_level >= 1 || throw(ArgumentError("inter_level must be >= 1"))
+    nbr = [UInt64(0) for _ in 1:N]
+    for i in 1:N, j in 1:N
+        i != j && abs(J[i, j]) > jtol && (nbr[i] |= UInt64(1) << (j - 1))
+    end
+    supports = Set{UInt64}()
+    if scheme === :IK0
+        for C in _connected_or_all_sets(nbr, inter_level, N; connected = false)
+            _submasks!(supports, C)
+        end
+    elseif scheme === :IK1
+        for C in _connected_or_all_sets(nbr, inter_level, N; connected = true)
+            _submasks!(supports, C)
+        end
+    else                                       # :IK2 closed neighbourhoods, no size cap
+        for i in 1:N
+            _submasks!(supports, nbr[i] | (UInt64(1) << (i - 1)))
+        end
+    end
+    delete!(supports, UInt64(0))
+    weight === nothing || return _ik_ladder_labels(N, supports, weight, max_dim)
+    nlab = 1 + sum(3^count_ones(S) for S in supports; init = 0)
+    nlab <= max_dim || throw(ArgumentError(
+        "ik_labels: $(nlab) labels exceed max_dim = $(max_dim) (a dense coupling graph blows up :IK2); " *
+        "raise max_dim, threshold J harder (jtol), or use grade truncation"))
+    labels = Vector{PauliLabel}(undef, nlab)
+    labels[1] = identity_label(PauliLabel)
+    pos = 2
+    sites = Int[]
+    for S in supports
+        empty!(sites)
+        for s in 1:N
+            (S >> (s - 1)) & 1 == 1 && push!(sites, s)
+        end
+        nass = 3^length(sites)
+        for a in 0:nass-1
+            p = identity_label(PauliLabel)
+            q = a
+            for s in sites
+                p = setsite(p, s, 1 + q % 3)
+                q = q ÷ 3
+            end
+            labels[pos] = p
+            pos += 1
+        end
+    end
+    return sort!(labels; by = p -> (grade(p, N), p))
+end
+
+# connected (or all) vertex sets of size <= k, as bitmasks: breadth-first set growth with Set dedupe
+# (k is the IK inter_level and stays small, so the frontier stays modest on sparse coupling graphs)
+function _connected_or_all_sets(nbr, k, N; connected::Bool)
+    conn = Set{UInt64}(UInt64(1) << (v - 1) for v in 1:N)
+    frontier = collect(conn)
+    for _ in 2:k
+        next = UInt64[]
+        for C in frontier
+            ext = connected ? _mask_neighbors(C, nbr, N) : (typemax(UInt64) >> (64 - N)) & ~C
+            while ext != 0
+                b = ext & (-ext)
+                C2 = C | b
+                C2 in conn || (push!(conn, C2); push!(next, C2))
+                ext &= ext - 1
+            end
+        end
+        frontier = next
+    end
+    return conn
+end
+
+_mask_neighbors(C, nbr, N) = begin
+    ext = UInt64(0)
+    for v in 1:N
+        (C >> (v - 1)) & 1 == 1 && (ext |= nbr[v])
+    end
+    ext & ~C
+end
+
+# push every nonzero submask of C into `out` (standard submask walk)
+function _submasks!(out, C)
+    s = C
+    while true
+        s != 0 && push!(out, s)
+        s == 0 && break
+        s = (s - 1) & C
+    end
+    return out
+end
+
+# ladder-representation IK labels in one coherence-order block: per admissible support, assign
+# sigma+/sigma-/Z letters and keep spin weight == w (letters 1/2/3 carry weight +1/-1/0)
+function _ik_ladder_labels(N, supports, w, max_dim)
+    labels = LadderLabel[]
+    w == 0 && push!(labels, identity_label(LadderLabel))
+    sites = Int[]
+    for S in supports
+        empty!(sites)
+        for s in 1:N
+            (S >> (s - 1)) & 1 == 1 && push!(sites, s)
+        end
+        for a in 0:3^length(sites)-1
+            p = identity_label(LadderLabel)
+            q = a
+            wt = 0
+            for s in sites
+                letter = 1 + q % 3
+                wt += letter == 1 ? 1 : letter == 2 ? -1 : 0
+                p = lset(p, s, letter)
+                q = q ÷ 3
+            end
+            wt == w && push!(labels, p)
+            length(labels) <= max_dim || throw(ArgumentError(
+                "ik_labels: weight-$(w) label count exceeds max_dim = $(max_dim)"))
+        end
+    end
+    return sort!(unique!(labels); by = p -> (lgrade(p), p))
+end
+
+"""
+    ik_basis(N, J; scheme = :IK1, inter_level = 3, jtol = 0.0, weight = nothing,
+             max_dim = 10_000_000, index = :auto) -> RestrictedBasis
+
+The [`RestrictedBasis`](@ref) on [`ik_labels`](@ref): `restricted_basis(N, kmax, labels)` with `kmax`
+the largest support in the scheme. Use it anywhere a basis goes (`build_liouvillian`, `propagate`,
+`steady_state`), remembering the IK restriction is a controlled approximation, not generator-closed.
+"""
+function ik_basis(N::Int, J::AbstractMatrix; scheme::Symbol = :IK1, inter_level::Int = 3,
+                  jtol::Real = 0.0, weight::Union{Nothing,Int} = nothing,
+                  max_dim::Int = 10_000_000, index::Symbol = :auto)
+    labels = ik_labels(N, J; scheme = scheme, inter_level = inter_level, jtol = jtol,
+                       weight = weight, max_dim = max_dim)
+    kmax = maximum(p -> weight === nothing ? grade(p, N) : lgrade(p), labels; init = 1)
+    return restricted_basis(N, max(kmax, 1), labels; index = index,
+                            sector = weight, ensure_identity = weight === nothing || weight == 0)
 end

@@ -22,7 +22,7 @@ problem spans both blocks and needs a full or banded basis.
 b = restricted_basis(N, kmax; parity = :even)
 ```
 
-Whether a generator preserves a sector can be tested with [`check_sector_closure`](@ref)
+Whether a generator preserves a sector can be tested with [`check_sector_closure`](@ref).
 
 ## Definite-Weight (Total ``S_z``) Sector
 

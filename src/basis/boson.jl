@@ -1,9 +1,9 @@
 # Bosonic ladder (a/a†) operator algebra, the continuous-variable companion to the spin ladder
 # (ladder.jl). A monomial is normal-ordered a†^m a^n per mode; a product is a *sum* of monomials
-# because [a, a†] = 1 (the contraction lowers grade by 2), exactly the sum-returning / grade-lowering
-# structure the restricted-basis engine already handles for the spin ladder (σ⁺σ⁻ = ½(I+Z)). The one
-# genuinely new thing versus the spin ladder is the UNBOUNDED local dimension: a mode carries integer
-# exponents, not a 4-value per-site table. See `docs/src/stability.md`.
+# because [a, a†] = 1 (the contraction lowers grade by 2), the same sum-returning, grade-lowering
+# structure the restricted-basis engine already handles for the spin ladder (σ⁺σ⁻ = ½(I+Z)). What is
+# new versus the spin ladder is the unbounded local dimension: each mode carries integer exponents,
+# where a spin site had a 4-value per-site table. See `docs/src/stability.md`.
 
 """
     BosonLabel(cr, an)
@@ -14,9 +14,10 @@ exponent is `0..255`). isbits, hashable, and totally ordered, so it drops into t
 `DictIndex`/`SortedIndex` backends as [`PauliLabel`](@ref)/[`LadderLabel`](@ref). Grade (the truncation
 key) is the total ladder count `Σ(mₖ+nₖ)`; the U(1) charge is the net photon number `Σ(mₖ-nₖ)`.
 
-Unlike the finite spin ladder, the bosonic grade-truncated basis is a *moment / Heisenberg* object (ρ is
-not a grade-bounded polynomial in `a,a†`); the algebra here is exact, but a truncated generator built on
-it is the semi-convergent moment closure, not an exact density-matrix truncation.
+The bosonic grade-truncated basis is a *moment / Heisenberg* object, in contrast to the finite spin
+ladder's density-matrix truncation (ρ is not a grade-bounded polynomial in `a,a†`); the algebra here is
+exact, and a truncated generator built on it is semi-convergent, distinct from an exact density-matrix
+truncation.
 """
 struct BosonLabel
     cr::UInt64      # byte k = creation power mₖ on mode k
@@ -193,9 +194,46 @@ bdestroy(k::Int) = BosonDict(bset(BOSON_ID, k, 0, 1) => 1.0 + 0im)
 bnumber(k::Int) = BosonDict(bset(BOSON_ID, k, 1, 1) => 1.0 + 0im)
 
 """
+    displace(p::BosonLabel, α; mode = 1) -> BosonDict
+    displace(A::BosonDict, α; mode = 1) -> BosonDict
+
+Static-α change of variables `D(α)† · D(α)` on a bosonic operator, i.e. `a → a + α`, `a† → a† + ᾱ` on
+`mode` (other modes unchanged). A monomial maps to its normal-ordered displaced form
+`a†^m a^n → (a† + ᾱ)^m (a + α)^n = Σ_{i≤m, j≤n} C(m,i) C(n,j) ᾱ^{m-i} α^{n-j} · a†^i a^j`. Displacing the
+Hamiltonian and every jump moves the generator to the frame centered on the coherent amplitude `α`.
+
+Static `α` breaks the U(1) photon-number (`bweight`) symmetry, so pick the operating mode:
+  - **co-moving** `α(t)`: recompute `displace(H, α(t))`/`displace(L, α(t))` per segment and feed
+    `propagate_timedep`/`propagate_sequence`; the frame-velocity counter-term `-α̇` is the caller's to
+    subtract (`α(t)` is caller-owned).
+  - **injected phase reference**: a single static `α` fixes a lab phase; the generator is time-independent
+    and `normal_modes` runs on the displaced grade-1 block.
+  - **free-runner**: leave it undisplaced and read the phase-invariant moments (`⟨a†a⟩`, `g₂`) via `moment_expect`.
+
+"""
+function displace(p::BosonLabel, α::Number; mode::Int = 1)
+    m, n = bget(p, mode)
+    ᾱ = conj(α)
+    out = BosonDict()
+    for i in 0:m, j in 0:n
+        coef = binomial(m, i) * binomial(n, j) * ᾱ^(m - i) * α^(n - j)
+        iszero(coef) && continue
+        _addto!(out, bset(p, mode, i, j), ComplexF64(coef))
+    end
+    return out
+end
+
+function displace(A::BosonDict, α::Number; mode::Int = 1)
+    out = BosonDict()
+    for (p, c) in A, (q, d) in displace(p, α; mode = mode)
+        _addto!(out, q, c * d)
+    end
+    return out
+end
+
+"""
     boson_hamiltonian(; detuning = 0.0, drive = 0.0, kerr = 0.0, squeeze = 0.0) -> BosonDict
 
-!!! warning "Experimental"
 
 Named-term bosonic Hamiltonian on a single mode:
 `detuning·a†a + (drive·a† + conj(drive)·a) + kerr·a†²a² + (squeeze·a†² + conj(squeeze)·a²)`. Complex `drive` /
@@ -214,17 +252,16 @@ function boson_hamiltonian(; detuning = 0.0, drive = 0.0, kerr = 0.0, squeeze = 
 end
 
 """
-    boson_dissipator(; cavity_loss = 0.0, thermal = nothing, dephasing = 0.0,
+    boson_relaxation(; cavity_loss = 0.0, thermal = nothing, dephasing = 0.0,
                      two_photon_loss = 0.0, gain = 0.0, mode = 1) -> Vector{Tuple{BosonDict, Float64}}
 
-!!! warning "Experimental"
 
 Named bosonic dissipation channels as a `(jump, rate)` list for [`boson_moment_generator`](@ref):
 `cavity_loss` (`L = a`), `thermal = (κ, n̄)` (`L = a` at `κ(n̄+1)` and `L = a†` at `κn̄`), `dephasing`
 (`L = a†a`), `two_photon_loss` (`L = a²`), and `gain` (`L = a†`). The bosonic companion of the spin
 [`dissipator`](@ref).
 """
-function boson_dissipator(; cavity_loss = 0.0, thermal = nothing, dephasing = 0.0,
+function boson_relaxation(; cavity_loss = 0.0, thermal = nothing, dephasing = 0.0,
                           two_photon_loss = 0.0, gain = 0.0, mode::Int = 1)
     js = Tuple{BosonDict,Float64}[]
     iszero(cavity_loss) || push!(js, (bdestroy(mode), float(cavity_loss)))                        # L = a
@@ -240,10 +277,9 @@ function boson_dissipator(; cavity_loss = 0.0, thermal = nothing, dephasing = 0.
 end
 
 """
-    caldeira_leggett(; frequency, temperature, coupling = 1.0, spectrum = :ohmic,
+    caldeira_leggett_relaxation(; frequency, temperature, coupling = 1.0, spectrum = :ohmic,
                      cutoff = Inf, mode = 1) -> Vector{Tuple{BosonDict, Float64}}
 
-!!! warning "Experimental"
 
 Born-Markov (rotating-wave) relaxation of a bosonic mode coupled to a thermal oscillator bath, the
 Caldeira-Leggett / quantum-Brownian-motion model in GKSL form, as a `(jump, rate)` list for
@@ -255,45 +291,44 @@ damping ``κ = J(ω₀)``; the Bose occupation ``n̄ = 1/(e^{ω₀/T} − 1)`` s
 
 The full non-rotating-wave Caldeira-Leggett generator is not completely positive at low temperature; this is
 the CP (Lindblad) secular form, the bosonic analogue of the spin Redfield/Davies backends. For a spin-boson
-model lift the jumps: `[(sb_from_boson(L), r) for (L, r) in caldeira_leggett(...)]`.
+model lift the jumps: `[(sb_from_boson(L), r) for (L, r) in caldeira_leggett_relaxation(...)]`.
 """
-function caldeira_leggett(; frequency::Real, temperature::Real, coupling::Real = 1.0,
+function caldeira_leggett_relaxation(; frequency::Real, temperature::Real, coupling::Real = 1.0,
                           spectrum = :ohmic, cutoff::Real = Inf, mode::Int = 1)
-    frequency > 0 || throw(ArgumentError("caldeira_leggett: frequency must be > 0 (got $frequency)"))
-    temperature ≥ 0 || throw(ArgumentError("caldeira_leggett: temperature must be ≥ 0 (got $temperature)"))
+    frequency > 0 || throw(ArgumentError("caldeira_leggett_relaxation: frequency must be > 0 (got $frequency)"))
+    temperature ≥ 0 || throw(ArgumentError("caldeira_leggett_relaxation: temperature must be ≥ 0 (got $temperature)"))
     J = spectrum isa Function ? float(spectrum(frequency)) :
         spectrum === :ohmic   ? float(coupling) * frequency * exp(-frequency / cutoff) :
         spectrum === :flat    ? float(coupling) :
-        throw(ArgumentError("caldeira_leggett: spectrum must be :ohmic, :flat, or a function J(ω)"))
+        throw(ArgumentError("caldeira_leggett_relaxation: spectrum must be :ohmic, :flat, or a function J(ω)"))
     nbar = iszero(temperature) ? 0.0 : 1.0 / (exp(frequency / temperature) - 1.0)
-    return boson_dissipator(; thermal = (J, nbar), mode = mode)
+    return boson_relaxation(; thermal = (J, nbar), mode = mode)
 end
 
 """
-    dephasing_bath(; temperature = 0.0, coupling = 1.0, spectrum = :ohmic, mode = 1)
+    dephasing_bath_relaxation(; temperature = 0.0, coupling = 1.0, spectrum = :ohmic, mode = 1)
         -> Vector{Tuple{BosonDict, Float64}}
 
-!!! warning "Experimental"
 
 Pure (``T_2``) dephasing of a bosonic mode whose frequency fluctuates, ``H = δω(t)\\,a^†a``, from a
-longitudinally coupled bath, the dephasing companion of [`caldeira_leggett`](@ref)'s transverse (``T_1``)
-relaxation, as a `(jump, rate)` list for [`boson_moment_generator`](@ref). In the Markovian (white-noise)
+longitudinally coupled bath, the dephasing companion of [`caldeira_leggett_relaxation`](@ref)'s amplitude-damping
+(``T_1``) relaxation, as a `(jump, rate)` list for [`boson_moment_generator`](@ref). In the Markovian (white-noise)
 limit this is the single Lindblad channel ``L = a^†a`` at rate ``Γ_φ = S_{δω}(0)``, the zero-frequency value
 of the frequency-noise power spectral density; Fock coherences then decay as ``ρ_{nm} ∼ e^{-Γ_φ (n-m)^2 t/2}``.
 `spectrum` sets ``S_{δω}(0)``: `:ohmic` (``Γ_φ = 2·coupling·temperature``, the classical white-noise floor of
 an ohmic bath; at ``T = 0`` an ohmic bath gives no Markovian dephasing), `:flat` (``Γ_φ = coupling``, white
 noise given directly), or a function `S(ω)` (``Γ_φ = S(0)``). Units ``ħ = k_B = 1``.
 
-Unlike ``T_1`` relaxation this channel has no detailed-balance partner and leaves ``⟨a^†a⟩`` unchanged; it is
-the irreversible fast-noise limit, distinct from reversible static inhomogeneity (``T_2^*``, an ensemble of
-detunings). For a spin-boson model lift the jump: `[(sb_from_boson(L), r) for (L, r) in dephasing_bath(...)]`.
+This channel has no detailed-balance partner and leaves ``⟨a^†a⟩`` unchanged; it is the irreversible
+fast-noise limit, distinct from reversible static inhomogeneity (``T_2^*``, an ensemble of detunings). For
+a spin-boson model lift the jump: `[(sb_from_boson(L), r) for (L, r) in dephasing_bath_relaxation(...)]`.
 """
-function dephasing_bath(; temperature::Real = 0.0, coupling::Real = 1.0,
+function dephasing_bath_relaxation(; temperature::Real = 0.0, coupling::Real = 1.0,
                         spectrum = :ohmic, mode::Int = 1)
-    temperature ≥ 0 || throw(ArgumentError("dephasing_bath: temperature must be ≥ 0 (got $temperature)"))
+    temperature ≥ 0 || throw(ArgumentError("dephasing_bath_relaxation: temperature must be ≥ 0 (got $temperature)"))
     Γφ = spectrum isa Function ? float(spectrum(0.0)) :
          spectrum === :ohmic   ? 2 * float(coupling) * float(temperature) :
          spectrum === :flat    ? float(coupling) :
-         throw(ArgumentError("dephasing_bath: spectrum must be :ohmic, :flat, or a function S(ω)"))
-    return boson_dissipator(; dephasing = Γφ, mode = mode)
+         throw(ArgumentError("dephasing_bath_relaxation: spectrum must be :ohmic, :flat, or a function S(ω)"))
+    return boson_relaxation(; dephasing = Γφ, mode = mode)
 end

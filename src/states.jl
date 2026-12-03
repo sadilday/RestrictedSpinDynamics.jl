@@ -391,7 +391,7 @@ end
     aligned(spins; order = 1.0, axis = :z) -> MultipoleTerm
 
 Rank-2 **quadrupolar order** (alignment) on each of `spins` (spin ≥ 1 / `d ≥ 3`): the state
-`ρ ∝ I + order·T²₀` along `axis`, i.e. `⟨I⟩ = 0` with `⟨3I_axis² − I(I+1)⟩ ≠ 0` — the deuterium /
+`ρ ∝ I + order·T²₀` along `axis`, i.e. `⟨I⟩ = 0` with `⟨3I_axis² − I(I+1)⟩ ≠ 0`, the deuterium /
 quadrupolar-order state the dipole builders ([`polarized`](@ref) / [`bloch`](@ref)) cannot reach. `order` is a
 fraction in `[-1, 1]` of the maximal physical alignment (`±1` sits on the positive-semidefinite boundary;
 `order = -1` on spin-1 is the pure `|m = 0⟩` state). For a general multipole population use
@@ -406,7 +406,7 @@ aligned(spins; order = 1.0, axis::Symbol = :z) =
 
 General single-site **spherical-tensor population** on each of `spins` (spin ≥ 1 / `d ≥ 3`):
 `ρ = I/d + Σ amp·T^k_q`, each `T^k_q` (`0 ≤ k ≤ 2S`, `−k ≤ q ≤ k`) the normalized rank-`k` order-`q`
-multipole. The result must be a physical density matrix — Hermitian (pass conjugate `(k, ±q)` pairs) and
+multipole. The result must be a physical density matrix: Hermitian (pass conjugate `(k, ±q)` pairs) and
 positive-semidefinite (small enough amplitudes), both checked. The low-level twin of [`aligned`](@ref) (the
 ergonomic rank-2 case, parameterized by a fraction of maximal); for a raw matrix use [`tensor_state`](@ref).
 

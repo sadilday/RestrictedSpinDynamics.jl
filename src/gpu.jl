@@ -73,6 +73,7 @@ be validated per-system against `:double`); `device` optionally selects the CUDA
 CUDA.jl + a functional GPU.
 """
 function propagate_gpu(basis::RestrictedBasis, L, c0, ts; kwargs...)
+    observables = _obs_pairs(observables)
     CUDA = _load_cuda()
     # invokelatest: run the GPU body in the latest world age, else the just-imported CUDA methods are "too new" to invoke
     return Base.invokelatest(_propagate_gpu_impl, CUDA, basis, L, c0, ts; kwargs...)

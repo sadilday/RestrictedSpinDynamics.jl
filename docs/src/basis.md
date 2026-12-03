@@ -52,10 +52,6 @@ dla_report
 
 ## Symmetry Reductions
 
-A symmetry the initial state and observable share blocks the generator into invariant sectors, so restricting
-to the occupied sector is exact and composes with the grade cap. The concepts and when each applies are in
-[Symmetry Capabilities](@ref); this is the API reference.
-
 Two sectors come for free from the string structure, set by a keyword to [`restricted_basis`](@ref): the
 Pauli `parity` sector and the definite total-``S_z`` `weight` sector. [`check_sector_closure`](@ref) tests
 whether a generator preserves a sector, and [`build_liouvillian`](@ref) raises a labelled error rather than
@@ -71,8 +67,8 @@ Pages = ["symmetry/adaptation.jl"]
 Private = false
 ```
 
-Whether the full multi-dimensional (``E``, ``T``) adaptation is worth building can be assessed in advance,
-without building it.
+Whether the full multi-dimensional (``E``, ``T``) adaptation is worth building can be assessed without
+building it.
 
 ```@autodocs
 Modules = [RestrictedSpinDynamics]
