@@ -12,6 +12,14 @@ space (superradiance / RASER, SABRE and SLIC transfer, INEPT) stay tractable.
 
 ## Install
 
+The package is in Julia's General registry:
+
+```julia
+pkg> add RestrictedSpinDynamics
+```
+
+To track the latest unreleased `main` instead, add it by URL:
+
 ```julia
 pkg> add https://github.com/sadilday/RestrictedSpinDynamics.jl
 ```
